@@ -22,11 +22,15 @@ message(STATUS "ulog version: ${ULOG_GIT_TAG}")
 add_definitions(-D_CRT_SECURE_NO_WARNINGS)
 add_compile_options(-Wextra -Wall)
 
-# ulog library
+# ulog library (C11 core)
 add_library(ulog src/ulog.c)
 target_include_directories(ulog PUBLIC include)
 
-if (ULOG_BUILD_EXAMPLES OR ULOG_BUILD_TOOLS)
+# zeroring lock-free queue dependency (used by C++ async sink, examples, tools, and tests)
+include(cmake/zeroring.cmake)
+target_link_libraries(ulog PUBLIC zeroring::zeroring)
+
+if (ULOG_BUILD_TOOLS)
     include(cmake/zstd.cmake)
 endif ()
 

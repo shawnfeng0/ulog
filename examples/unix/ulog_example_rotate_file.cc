@@ -4,11 +4,12 @@
 #include <ctime>
 #include <vector>
 
+#include <zeroring/mpsc_ring.h>
+
 #include "ulog/error.h"
 #include "ulog/file/sink_async_wrapper.h"
 #include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
-#include "ulog/queue/mpsc_ring.h"
 #include "ulog/ulog.h"
 
 static void OutputFunc() {
@@ -50,8 +51,9 @@ int main() {
   const auto [basename, ext] = ulog::file::SplitByExtension("/tmp/ulog/test.txt");
   std::unique_ptr<ulog::file::SinkBase> limit_size_file = std::make_unique<ulog::file::SinkLimitSizeFile>(
       std::make_unique<ulog::file::FileWriterBufferedIo>(), basename + "-head" + ext, 10 * 1024);
-  ulog::file::SinkAsyncWrapper<ulog::mpsc::Mq> async_rotate(65536 * 2, std::chrono::seconds{1},
-                                                            std::move(rotating_file), std::move(limit_size_file));
+  ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>> async_rotate(65536 * 2, std::chrono::seconds{1},
+                                                                           std::move(rotating_file),
+                                                                           std::move(limit_size_file));
 
   // Initial logger
   logger_format_enable(ULOG_GLOBAL, ULOG_F_NUMBER);

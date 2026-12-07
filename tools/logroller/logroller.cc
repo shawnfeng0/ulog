@@ -8,6 +8,8 @@
 #include <map>
 #include <sstream>
 
+#include <zeroring/spsc_ring.h>
+
 #include "cmdline.h"
 #include "ulog/file/file_writer_buffered_io.h"
 #include "ulog/file/file_writer_unbuffered_io.h"
@@ -15,7 +17,6 @@
 #include "ulog/file/sink_async_wrapper.h"
 #include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
-#include "ulog/queue/spsc_ring.h"
 
 #define ZSTD_DEFAULT_LEVEL 3
 
@@ -132,8 +133,8 @@ int main(const int argc, char *argv[]) {
   std::unique_ptr<ulog::file::SinkBase> rotating_file = std::make_unique<ulog::file::SinkRotatingFile>(
       std::move(file_writer), filename, to_bytes(args_info.file_size_arg), args_info.max_files_arg,
       args_info.rotate_first_flag, rotation_strategy, nullptr);
-  const ulog::file::SinkAsyncWrapper<ulog::spsc::Mq<>> async_rotate(fifo_size, max_flush_period,
-                                                                    std::move(rotating_file));
+  const ulog::file::SinkAsyncWrapper<zeroring::SpscRing<std::byte>> async_rotate(fifo_size, max_flush_period,
+                                                                                 std::move(rotating_file));
 
   cmdline_parser_free(&args_info);
 
@@ -152,17 +153,18 @@ int main(const int argc, char *argv[]) {
 
   pollfd fds{.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
   while (poll(&fds, 1, -1) >= 0) {
-    auto *buffer = writer.ReserveOrWait(reverse_size);
+    auto res = writer.reserve(reverse_size);
+    if (!res) break;
 
-    const auto real_size = read(STDIN_FILENO, buffer, reverse_size);
+    const auto real_size = read(STDIN_FILENO, res.raw_bytes().data, reverse_size);
 
     // End of input
     if (real_size <= 0) {
-      writer.Commit(buffer, 0);
+      res.cancel();
       break;
     }
 
-    writer.Commit(buffer, real_size);
+    res.commit(static_cast<size_t>(real_size));
   }
   return 0;
 }

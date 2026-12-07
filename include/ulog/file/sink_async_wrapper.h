@@ -5,10 +5,18 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <cstring>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <thread>
+#include <type_traits>
+#include <utility>
+
+#include <zeroring/mpsc_ring.h>
 
 #include "ulog/error.h"
 #include "ulog/file/sink_base.h"
@@ -16,112 +24,201 @@
 
 namespace ulog::file {
 
+namespace detail {
+
+template <typename OptionsT, typename = void>
+struct HasCapacityBytes : std::false_type {};
+
+template <typename OptionsT>
+struct HasCapacityBytes<OptionsT, std::void_t<decltype(std::declval<OptionsT&>().capacity_bytes)>> : std::true_type {};
+
+template <typename OptionsT, typename = void>
+struct HasEnableShrinkOnCommit : std::false_type {};
+
+template <typename OptionsT>
+struct HasEnableShrinkOnCommit<OptionsT, std::void_t<decltype(std::declval<OptionsT&>().enable_shrink_on_commit)>>
+    : std::true_type {};
+
 template <typename Queue>
+std::shared_ptr<Queue> CreateRingWithCapacity(size_t fifo_size, size_t notify_watermark_bytes) {
+  typename Queue::Options opt{};
+  if constexpr (HasCapacityBytes<typename Queue::Options>::value) {
+    opt.capacity_bytes = fifo_size;
+  } else {
+    opt.capacity = fifo_size;
+  }
+  if constexpr (HasEnableShrinkOnCommit<typename Queue::Options>::value) {
+    opt.enable_shrink_on_commit = false;
+  }
+  opt.notify_watermark_bytes = notify_watermark_bytes;
+  return Queue::Create(opt);
+}
+
+}  // namespace detail
+
+template <typename Queue = zeroring::MpscRing<std::byte>>
 class SinkAsyncWrapper final : public SinkBase {
  public:
   /**
-   * Build a logger that asynchronously outputs data to a file
-   * @param fifo_size Asynchronous first-in first-out buffer size
-   * @param max_flush_period  Maximum file flush period (some file systems and platforms only refresh once every 60s by
-   * default, which is too slow)
-   * @param next_sink Next sinker
-   * @param args More sinker
+   * Build a logger that asynchronously outputs data to one or more downstream sinks.
+   * @param fifo_size Asynchronous ring buffer size in bytes
+   * @param max_flush_period Maximum file flush period (some file systems flush every 60s by default)
+   * @param next_sink Downstream sink
+   * @param args Additional downstream sinks
    */
   template <typename... Args>
-  SinkAsyncWrapper(size_t fifo_size, std::chrono::milliseconds max_flush_period, std::unique_ptr<SinkBase> &&next_sink,
-                   Args &&...args)
-      : umq_(Queue::Create(fifo_size)) {
+  SinkAsyncWrapper(size_t fifo_size, std::chrono::milliseconds max_flush_period, std::unique_ptr<SinkBase>&& next_sink,
+                   Args&&... args)
+      : SinkAsyncWrapper(fifo_size, max_flush_period, /*notify_watermark_bytes=*/0u, std::move(next_sink),
+                         std::forward<Args>(args)...) {}
+
+  /**
+   * Build an asynchronous sink wrapper with an optional consumer wakeup watermark.
+   * @param fifo_size Asynchronous ring buffer size in bytes
+   * @param max_flush_period Maximum file flush period
+   * @param notify_watermark_bytes Consumer wakeup batch threshold in bytes (0 = wake on every write)
+   * @param next_sink Downstream sink
+   * @param args Additional downstream sinks
+   */
+  template <typename... Args>
+  SinkAsyncWrapper(size_t fifo_size, std::chrono::milliseconds max_flush_period, size_t notify_watermark_bytes,
+                   std::unique_ptr<SinkBase>&& next_sink, Args&&... args)
+      : umq_(detail::CreateRingWithCapacity<Queue>(fifo_size, notify_watermark_bytes)) {
     sinks_.emplace_back(std::move(next_sink));
     (sinks_.emplace_back(std::forward<Args>(args)), ...);
 
     auto async_thread_function = [max_flush_period, this] {
       auto last_flush_time = std::chrono::steady_clock::now();
-      bool need_wait_flush = false;  // Whether to wait for the next flush
-      typename Queue::Consumer reader(umq_->shared_from_this());
+      bool need_wait_flush = false;
+      typename Queue::Consumer reader(umq_);
 
-      while (!should_exit_) {
-        bool flush_now = false;
-
-        auto data_packet = [&] {
-          if (should_flush_) {
-            should_flush_ = false;
-            flush_now = true;
-            return reader.Read();
-          }
-          return need_wait_flush
-                     ? reader.ReadOrWait(max_flush_period, [&] { return should_flush_.load() || should_exit_.load(); })
-                     : reader.ReadOrWait([&] { return should_flush_.load() || should_exit_.load(); });
-        }();
-
-        while (const auto data = data_packet.next()) {
-          auto status = SinkAll(data.data, data.size);
-          if (!status) {
-            ULOG_ERROR("Failed to sink: %s", status.ToString().c_str());
+      auto drain_batch = [&](auto& batch) {
+        bool wrote_any = false;
+        while (const auto chunk = batch.next()) {
+          if (chunk.size > 0u) {
+            wrote_any = true;
+            auto status = SinkAll(chunk.data, chunk.size);
+            if (!status) {
+              ULOG_ERROR("Failed to sink: %s", status.ToString().c_str());
+            }
           }
         }
-        reader.Release(data_packet);
+        batch.release();
+        return wrote_any;
+      };
 
-        // Flush
+      auto wake_pred = [&]() noexcept {
+        return should_flush_.load(std::memory_order_acquire) || should_exit_.load(std::memory_order_acquire);
+      };
+
+      while (!should_exit_.load(std::memory_order_acquire)) {
+        bool flush_now = false;
+        uint64_t flushed_seq = 0u;
+        bool wrote_any = false;
+
+        if (should_flush_.load(std::memory_order_acquire)) {
+          flush_now = true;
+          flushed_seq = flush_req_seq_.load(std::memory_order_acquire);
+          should_flush_.store(false, std::memory_order_release);
+          while (auto batch = reader.try_read()) {
+            wrote_any |= drain_batch(batch);
+          }
+        } else {
+          const auto wait_time =
+              need_wait_flush ? std::chrono::duration_cast<std::chrono::nanoseconds>(max_flush_period)
+                              : std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::hours(24));
+          if (auto batch = reader.pop_batch_for(wait_time, wake_pred)) {
+            wrote_any |= drain_batch(batch);
+          }
+          if (should_flush_.load(std::memory_order_acquire)) {
+            flush_now = true;
+            flushed_seq = flush_req_seq_.load(std::memory_order_acquire);
+            should_flush_.store(false, std::memory_order_release);
+            while (auto batch = reader.try_read()) {
+              wrote_any |= drain_batch(batch);
+            }
+          }
+        }
+
+        if (wrote_any) {
+          need_wait_flush = true;
+        }
+
         const auto cur_time = std::chrono::steady_clock::now();
         if (flush_now || (need_wait_flush && cur_time - last_flush_time >= max_flush_period)) {
           if (auto status = FlushAllSink(); !status) {
             ULOG_ERROR("Failed to flush file: %s", status.ToString().c_str());
-            continue;
+          } else {
+            last_flush_time = cur_time;
+            need_wait_flush = false;
           }
-          last_flush_time = cur_time;
+        }
 
-          // Already flushed, only need to wait forever for the next data
-          need_wait_flush = false;
-
-        } else {
-          // data has been written and the maximum waiting time is until the next flush
-          need_wait_flush = true;
+        if (flush_now) {
+          {
+            std::lock_guard<std::mutex> lk(flush_mtx_);
+            if (flushed_seq > flush_done_seq_.load(std::memory_order_relaxed)) {
+              flush_done_seq_.store(flushed_seq, std::memory_order_release);
+            }
+          }
+          flush_cv_.notify_all();
         }
       }
+
+      // Final drain and flush on shutdown.
+      while (auto batch = reader.try_read()) {
+        (void)drain_batch(batch);
+      }
+      if (auto status = FlushAllSink(); !status) {
+        ULOG_ERROR("Failed to flush file on exit: %s", status.ToString().c_str());
+      }
+      {
+        std::lock_guard<std::mutex> lk(flush_mtx_);
+        exited_.store(true, std::memory_order_release);
+      }
+      flush_cv_.notify_all();
     };
     async_thread_ = std::make_unique<std::thread>(async_thread_function);
   }
 
-  SinkAsyncWrapper(const SinkAsyncWrapper &) = delete;
-  SinkAsyncWrapper &operator=(const SinkAsyncWrapper &) = delete;
+  SinkAsyncWrapper(const SinkAsyncWrapper&) = delete;
+  SinkAsyncWrapper& operator=(const SinkAsyncWrapper&) = delete;
 
   ~SinkAsyncWrapper() override {
-    umq_->Flush(std::chrono::seconds(5));
-    should_exit_ = true;
-    umq_->Notify();
-    if (async_thread_) async_thread_->join();
+    (void)umq_->flush(std::chrono::seconds(5));
+    should_exit_.store(true, std::memory_order_release);
+    umq_->close();
+    if (async_thread_ && async_thread_->joinable()) async_thread_->join();
   }
 
   Status Flush() override {
-    should_flush_.store(true);
-    umq_->Flush();
+    const uint64_t target = flush_req_seq_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    should_flush_.store(true, std::memory_order_release);
+    umq_->notify_consumers();
+    (void)umq_->flush();
+    std::unique_lock<std::mutex> lk(flush_mtx_);
+    flush_cv_.wait(lk, [&] {
+      return flush_done_seq_.load(std::memory_order_acquire) >= target || exited_.load(std::memory_order_acquire);
+    });
     return Status::OK();
   }
 
-  typename Queue::Producer CreateProducer() const { return typename Queue::Producer(umq_->shared_from_this()); }
+  typename Queue::Producer CreateProducer() const { return typename Queue::Producer(umq_); }
 
-  Status SinkIt(const void *data, const size_t len, std::chrono::milliseconds timeout) override {
-    typename Queue::Producer writer(umq_->shared_from_this());
-    if (auto *buffer = writer.ReserveOrWaitFor(len, timeout)) {
-      memcpy(buffer, data, len);
-      writer.Commit(buffer, len);
-      return Status::OK();
-    }
-    return Status::Full();
+  Status SinkIt(const void* data, const size_t len, std::chrono::milliseconds timeout) override {
+    if (len == 0u) return Status::OK();
+    typename Queue::Producer writer(*umq_);
+    return writer.write_bytes_for(data, len, timeout) ? Status::OK() : Status::Full();
   }
 
-  Status SinkIt(const void *data, const size_t len) override {
-    typename Queue::Producer writer(umq_->shared_from_this());
-    if (auto *buffer = writer.Reserve(len)) {
-      memcpy(buffer, data, len);
-      writer.Commit(buffer, len);
-      return Status::OK();
-    }
-    return Status::Full();
+  Status SinkIt(const void* data, const size_t len) override {
+    if (len == 0u) return Status::OK();
+    typename Queue::Producer writer(*umq_);
+    return writer.try_write_bytes(data, len) ? Status::OK() : Status::Full();
   }
 
  private:
-  [[nodiscard]] Status SinkAll(const void *data, const size_t len) {
+  [[nodiscard]] Status SinkAll(const void* data, const size_t len) {
     Status result = Status::OK();
     for (auto sink = sinks_.begin(); sink != sinks_.end();) {
       if (const auto status = (*sink)->SinkIt(data, len); !status) {
@@ -139,7 +236,7 @@ class SinkAsyncWrapper final : public SinkBase {
 
   [[nodiscard]] Status FlushAllSink() const {
     Status result = Status::OK();
-    for (auto &sink : sinks_) {
+    for (auto& sink : sinks_) {
       if (const auto status = sink->Flush(); !status) {
         result = status;
       }
@@ -153,6 +250,11 @@ class SinkAsyncWrapper final : public SinkBase {
 
   std::atomic_bool should_exit_{false};
   std::atomic_bool should_flush_{false};
+  std::atomic<uint64_t> flush_req_seq_{0u};
+  std::atomic<uint64_t> flush_done_seq_{0u};
+  std::atomic_bool exited_{false};
+  std::mutex flush_mtx_;
+  std::condition_variable flush_cv_;
 };
 
 }  // namespace ulog::file
