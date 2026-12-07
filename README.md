@@ -120,6 +120,7 @@ sudo make install
 ## Document
 
 * [How to use ulog to print logs(API usage overview)](doc/api_usage_overview.md)
+* [Using zeroring in ulog: performance tuning & parameter trade-offs](doc/zeroring_tuning_guide.md)
 
 ## Extension tools
 
