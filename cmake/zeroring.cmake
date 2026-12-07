@@ -2,7 +2,7 @@
 #
 #   1. Explicit local checkout (-DULOG_ZERORING_LOCAL_PATH=<path>) or sibling ../zeroring
 #   2. System-installed zeroring (find_package(zeroring))
-#   3. Automatic download of zeroring v0.1.0 via FetchContent
+#   3. Automatic download of zeroring v0.1.1 via FetchContent
 
 set(ULOG_ZERORING_LOCAL_PATH "" CACHE PATH "Optional local path to a zeroring source tree")
 
@@ -36,12 +36,12 @@ if (zeroring_FOUND)
     return()
 endif ()
 
-# --- Priority 3: FetchContent zeroring v0.1.0 ---
+# --- Priority 3: FetchContent zeroring v0.1.1 ---
 include(FetchContent)
 FetchContent_Declare(
         zeroring
         GIT_REPOSITORY https://github.com/ShawnFeng0/zeroring.git
-        GIT_TAG v0.1.0
+        GIT_TAG v0.1.1
         GIT_SHALLOW TRUE
 )
 set(ZERORING_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -49,4 +49,4 @@ set(ZERORING_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(ZERORING_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 set(ZERORING_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(zeroring)
-message(STATUS "ulog: using fetched zeroring v0.1.0")
+message(STATUS "ulog: using fetched zeroring v0.1.1")
