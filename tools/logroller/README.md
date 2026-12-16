@@ -39,6 +39,12 @@ Dependencies: zstd/zlib/lz4 are taken from the system (or an external CMake pack
 fetched only if missing, and lz4 is built from source only if missing or `ULOG_LZ4_MEMORY_USAGE` is not 14.
 LZ4 output is a standard `.lz4` frame (`lz4 -d` works).
 
+Crash/interruption recovery: all three backends close complete frames on every flush (`--flush-interval`) and buffer
+output between flushes, so a sudden process kill during normal logging usually leaves the file at a clean frame
+boundary. If power loss or a mid-burst kill truncates the tail frame, stream decompression (`zstd -dc`, `gzip -dc`,
+`lz4 -dc`) recovers the valid prefix. Use `--rotate-first` if restarts should not append after a possibly truncated
+tail.
+
 Please refer to the following command line options for more advanced usage.
 
 ## Command line options

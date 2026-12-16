@@ -51,7 +51,7 @@ const char *gengetopt_args_info_help[] = {
   "      --gzip-compress          Compress with deflate (gzip format, .gz); less\n                                 memory than zstd below ~150KB  (default=off)",
   "      --gzip-params=PARAMS     Parameters for gzip compression,\n                                 preset=tiny|min|low|balanced|high (default\n                                 balanced), then optional overrides:\n                                 level,window-bits,mem-level,strategy,frame-size\n                                 (e.g., preset=low,level=9)",
   "      --lz4-compress           Compress with LZ4 (standard .lz4 frame, linked\n                                 small blocks); fastest, best below ~12KB of\n                                 memory  (default=off)",
-  "      --lz4-params=PARAMS      Parameters for lz4\n                                 compression,\\\npreset=tiny|low|balanced|high\n                                 (default balanced), then optional overrides:\n                                 block-size,history-size,acceleration,frame-size\n                                 (e.g., preset=tiny,history-size=4K)",
+  "      --lz4-params=PARAMS      Parameters for lz4 compression,\n                                 preset=tiny|low|balanced|high (default\n                                 balanced), then optional overrides:\n                                 block-size,history-size,acceleration,frame-size\n                                 (e.g., preset=tiny,history-size=4K)",
   "\nThe SIZE parameter units are K, M, G (power of 1024). If the unit is not\nspecified, the default is bytes.\nThe TIME parameter units are s, sec, ms, min, hour. If the unit is not\nspecified, the default is seconds.",
     0
 };
@@ -859,7 +859,8 @@ cmdline_parser_internal (
               goto failure;
           
           }
-          /* Parameters for lz4 compression,\\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K).  */
+          /* Parameters for lz4 compression,
+          preset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K).  */
           else if (strcmp (long_options[option_index].name, "lz4-params") == 0)
           {
           

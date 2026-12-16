@@ -83,9 +83,12 @@ struct gengetopt_args_info
   preset=tiny|min|low|balanced|high (default balanced), then optional overrides: level,window-bits,mem-level,strategy,frame-size (e.g., preset=low,level=9) help description.  */
   int lz4_compress_flag;	/**< @brief Compress with LZ4 (standard .lz4 frame, linked small blocks); fastest, best below ~12KB of memory (default=off).  */
   const char *lz4_compress_help; /**< @brief Compress with LZ4 (standard .lz4 frame, linked small blocks); fastest, best below ~12KB of memory help description.  */
-  char * lz4_params_arg;	/**< @brief Parameters for lz4 compression,\\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K).  */
-  char * lz4_params_orig;	/**< @brief Parameters for lz4 compression,\\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K) original value given at command line.  */
-  const char *lz4_params_help; /**< @brief Parameters for lz4 compression,\\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K) help description.  */
+  char * lz4_params_arg;	/**< @brief Parameters for lz4 compression,
+  preset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K).  */
+  char * lz4_params_orig;	/**< @brief Parameters for lz4 compression,
+  preset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K) original value given at command line.  */
+  const char *lz4_params_help; /**< @brief Parameters for lz4 compression,
+  preset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K) help description.  */
   
   unsigned int help_given ;	/**< @brief Whether help was given.  */
   unsigned int version_given ;	/**< @brief Whether version was given.  */

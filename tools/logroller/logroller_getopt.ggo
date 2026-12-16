@@ -42,8 +42,8 @@ option  "gzip-params"       -   "Parameters for gzip compression,\
 
 option  "lz4-compress"      -   "Compress with LZ4 (standard .lz4 frame, linked small blocks); fastest, best below ~12KB of memory"
         flag off
-option  "lz4-params"        -   "Parameters for lz4 compression,\\
-\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K)"
+option  "lz4-params"        -   "Parameters for lz4 compression,\
+\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K)"
         string typestr="PARAMS" optional dependon="lz4-compress"
 
 text "\nThe SIZE parameter units are K, M, G (power of 1024). If the unit is not specified, the default is bytes."
