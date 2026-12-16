@@ -51,7 +51,8 @@ class FileWriterDeflate final : public FileWriterBase {
 
   explicit FileWriterDeflate(std::unique_ptr<FileWriterBase>&& file_writer, const Options& opt = Options())
       : config_file_limit_size_(kNoLimit), config_max_frame_in_(opt.max_frame_in), file_(std::move(file_writer)) {
-    out_buffer_.resize(opt.out_buffer_size);
+    const size_t out_sz = opt.out_buffer_size < 64 ? 64 : opt.out_buffer_size;
+    out_buffer_.resize(out_sz);
     strm_ = {};
     // windowBits + 16 selects the gzip wrapper. 9 is not supported by every zlib for raw streams; keep >= 9.
     const int wb = opt.window_bits < 9 ? 9 : (opt.window_bits > 15 ? 15 : opt.window_bits);
@@ -80,7 +81,9 @@ class FileWriterDeflate final : public FileWriterBase {
       return status;
     }
 
+    deflateReset(&strm_);
     frame_in_ = 0;
+    out_pos_ = 0;
     config_file_limit_size_ = limit;
     return Status::OK();
   }
@@ -91,6 +94,8 @@ class FileWriterDeflate final : public FileWriterBase {
     }
 
     const bool end = frame_in_ + length >= config_max_frame_in_;
+    if (length == 0 && !end) return Status::OK();
+
     if (const auto status = Compress(data, length, end ? Z_FINISH : Z_NO_FLUSH); !status) {
       return status;
     }
@@ -125,20 +130,24 @@ class FileWriterDeflate final : public FileWriterBase {
   Status Compress(const void* data, const size_t length, const int flush) {
     strm_.next_in = static_cast<Bytef*>(const_cast<void*>(data));
     strm_.avail_in = static_cast<uInt>(length);
-    int ret;
-    do {
-      strm_.next_out = out_buffer_.data();
-      strm_.avail_out = static_cast<uInt>(out_buffer_.size());
-      ret = deflate(&strm_, flush);
+    while (true) {
+      strm_.next_out = out_buffer_.data() + out_pos_;
+      strm_.avail_out = static_cast<uInt>(out_buffer_.size() - out_pos_);
+      const int ret = deflate(&strm_, flush);
       if (ret == Z_STREAM_ERROR) return Status::Corruption("deflate stream error");
+      out_pos_ = out_buffer_.size() - strm_.avail_out;
 
-      const size_t produced = out_buffer_.size() - strm_.avail_out;
-      if (produced > 0) {
-        if (const auto status = file_->Write(out_buffer_.data(), produced); !status) {
-          return status;
+      const bool done = (flush == Z_FINISH) ? (ret == Z_STREAM_END) : (strm_.avail_in == 0 && strm_.avail_out > 0);
+      if (out_pos_ == out_buffer_.size() || (flush == Z_FINISH && done)) {
+        if (out_pos_ > 0) {
+          if (const auto status = file_->Write(out_buffer_.data(), out_pos_); !status) {
+            return status;
+          }
+          out_pos_ = 0;
         }
       }
-    } while (strm_.avail_out == 0 || strm_.avail_in > 0);
+      if (done) break;
+    }
 
     if (flush == Z_FINISH) {
       deflateReset(&strm_);  // start the next gzip member, keeps allocated memory
@@ -154,6 +163,7 @@ class FileWriterDeflate final : public FileWriterBase {
   bool init_ok_ = false;
   size_t deflate_mem_ = 0;
   size_t frame_in_{0};
+  size_t out_pos_{0};
   std::vector<uint8_t> out_buffer_;
 };
 

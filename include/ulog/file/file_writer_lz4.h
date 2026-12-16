@@ -21,16 +21,17 @@ namespace ulog::file {
  * better ratios than independent small blocks while needing far less memory than the 64KB window of liblz4's frame API.
  *
  * Memory = LZ4 stream state (2^LZ4_MEMORY_USAGE, 16KB by default; build with -DLZ4_MEMORY_USAGE=10..12 for ~1..4KB)
- *          + block_size (input) + compressBound(block_size) (output) + history_size.
+ *          + block_size (input) + out_buffer_size (output, >= frame overhead + compressBound(block_size)) + history_size.
  *
  * Measured on real logs (macOS syslog / Hadoop, heap peak, ratio = original/compressed, 300-600MB/s):
  *
- *   preset     block/history   LZ4_MEMORY_USAGE   memory   ratio (syslog / hadoop)
- *   Tiny       2KB/2KB         12                 ~10KB    3.1 / 4.8
- *   Tiny       2KB/2KB         14                 ~22KB    3.1 / 4.8
- *   Low        4KB/4KB         14                 ~30KB    3.6 / 5.5
- *   Balanced   8KB/8KB         14                 ~40KB    4.2 / 6.6
- *   High       64KB/64KB       14                 ~210KB   6.3 / 8.0
+ *   preset     block/history/out   LZ4_MEMORY_USAGE   memory   ratio (syslog / hadoop)
+ *   Tiny       2KB/2KB/3KB         12                 ~11KB    3.1 / 4.8
+ *   Tiny       2KB/2KB/3KB         14                 ~23KB    3.1 / 4.8
+ *   Low        4KB/4KB/8KB         12                 ~20KB    3.6 / 5.5
+ *   Low        4KB/4KB/8KB         14                 ~32KB    3.6 / 5.5
+ *   Balanced   8KB/8KB/16KB        14                 ~48KB    4.2 / 6.6
+ *   High       64KB/64KB/96KB      14                 ~240KB   6.3 / 8.0
  *
  * Below ~12KB LZ4 is the only option; above that gzip (FileWriterDeflate) compresses 30-60% better at 5-10x lower
  * speed.
@@ -40,11 +41,12 @@ struct FileWriterLz4Options {
   size_t history_size = 8 * 1024;  // Bytes of previous data blocks may reference, 0..64KB (0 = independent blocks)
   int acceleration = 1;            // LZ4 fast acceleration factor (1 = default; larger = faster, worse ratio)
   size_t max_frame_in = 1 << 20;   // Frame restarts (history reset) after this many input bytes
+  size_t out_buffer_size = 16 * 1024;  // Output staging buffer (flushed to file_ when full or on Flush/EndFrame)
 
-  static FileWriterLz4Options Tiny() { return {2 << 10, 2 << 10, 1, 64 << 10}; }
-  static FileWriterLz4Options Low() { return {4 << 10, 4 << 10, 1, 256 << 10}; }
+  static FileWriterLz4Options Tiny() { return {2 << 10, 2 << 10, 1, 64 << 10, 3 << 10}; }
+  static FileWriterLz4Options Low() { return {4 << 10, 4 << 10, 1, 256 << 10, 8 << 10}; }
   static FileWriterLz4Options Balanced() { return {}; }
-  static FileWriterLz4Options High() { return {64 << 10, 64 << 10, 1, 4 << 20}; }
+  static FileWriterLz4Options High() { return {64 << 10, 64 << 10, 1, 4 << 20, 96 << 10}; }
 };
 
 /// Streams data into an LZ4 frame file (`.lz4`), restarting the frame every `max_frame_in` bytes.
@@ -61,7 +63,9 @@ class FileWriterLz4 final : public FileWriterBase {
         file_(std::move(file_writer)) {
     stream_ = LZ4_createStream();
     in_.resize(block_size_);
-    out_.resize(4 + static_cast<size_t>(LZ4_compressBound(static_cast<int>(block_size_))));
+    const size_t min_out =
+        sizeof(kFrameHeader) + 4 + static_cast<size_t>(LZ4_compressBound(static_cast<int>(block_size_))) + kEndMarkSize;
+    out_.resize(std::max(opt.out_buffer_size, min_out));
     hist_.resize(history_size_);
   }
 
@@ -88,6 +92,7 @@ class FileWriterLz4 final : public FileWriterBase {
 
     pending_ = 0;
     frame_in_ = 0;
+    out_pos_ = 0;
     frame_open_ = false;
     config_file_limit_size_ = limit;
     return Status::OK();
@@ -144,8 +149,9 @@ class FileWriterLz4 final : public FileWriterBase {
   size_t WorstCaseSize(const size_t length) const {
     const size_t total = pending_ + length;
     const size_t blocks = total / block_size_ + 1;
-    return sizeof(kFrameHeader) + static_cast<size_t>(LZ4_compressBound(static_cast<int>(total))) + 4 * blocks +
-           kEndMarkSize + kSlack;
+    // Per block worst-case overhead: 4B block header + 16B compressBound slack + 11B frame restart (7B hdr + 4B mark).
+    return out_pos_ + sizeof(kFrameHeader) + static_cast<size_t>(LZ4_compressBound(static_cast<int>(total))) +
+           32 * blocks + kEndMarkSize + kSlack;
   }
 
   static void PutLe32(uint8_t* dst, const uint32_t v) {
@@ -155,8 +161,19 @@ class FileWriterLz4 final : public FileWriterBase {
     dst[3] = static_cast<uint8_t>(v >> 24);
   }
 
+  Status FlushOut() {
+    if (out_pos_ == 0) return Status::OK();
+    if (const auto status = file_->Write(out_.data(), out_pos_); !status) return status;
+    out_pos_ = 0;
+    return Status::OK();
+  }
+
   Status BeginFrame() {
-    if (const auto status = file_->Write(kFrameHeader, sizeof(kFrameHeader)); !status) return status;
+    if (out_.size() - out_pos_ < sizeof(kFrameHeader)) {
+      if (const auto status = FlushOut(); !status) return status;
+    }
+    std::memcpy(out_.data() + out_pos_, kFrameHeader, sizeof(kFrameHeader));
+    out_pos_ += sizeof(kFrameHeader);
     LZ4_resetStream_fast(stream_);
     frame_open_ = true;
     frame_in_ = 0;
@@ -164,11 +181,14 @@ class FileWriterLz4 final : public FileWriterBase {
   }
 
   Status EndFrame() {
-    if (!frame_open_) return Status::OK();
-    uint8_t mark[kEndMarkSize];
-    PutLe32(mark, 0);
+    if (!frame_open_) return FlushOut();
+    if (out_.size() - out_pos_ < kEndMarkSize) {
+      if (const auto status = FlushOut(); !status) return status;
+    }
+    PutLe32(out_.data() + out_pos_, 0);
+    out_pos_ += kEndMarkSize;
     frame_open_ = false;
-    return file_->Write(mark, sizeof(mark));
+    return FlushOut();
   }
 
   Status CompressBlock() {
@@ -176,23 +196,28 @@ class FileWriterLz4 final : public FileWriterBase {
       if (const auto status = BeginFrame(); !status) return status;
     }
 
+    const size_t max_block_out = 4 + static_cast<size_t>(LZ4_compressBound(static_cast<int>(pending_)));
+    if (out_.size() - out_pos_ < max_block_out) {
+      if (const auto status = FlushOut(); !status) return status;
+    }
+
     int r;
     if (history_size_ == 0) {
       LZ4_resetStream_fast(stream_);
       r = LZ4_compress_fast_continue(stream_, reinterpret_cast<const char*>(in_.data()),
-                                     reinterpret_cast<char*>(out_.data() + 4), static_cast<int>(pending_),
-                                     static_cast<int>(out_.size() - 4), acceleration_);
+                                     reinterpret_cast<char*>(out_.data() + out_pos_ + 4), static_cast<int>(pending_),
+                                     static_cast<int>(out_.size() - out_pos_ - 4), acceleration_);
     } else {
       r = LZ4_compress_fast_continue(stream_, reinterpret_cast<const char*>(in_.data()),
-                                     reinterpret_cast<char*>(out_.data() + 4), static_cast<int>(pending_),
-                                     static_cast<int>(out_.size() - 4), acceleration_);
+                                     reinterpret_cast<char*>(out_.data() + out_pos_ + 4), static_cast<int>(pending_),
+                                     static_cast<int>(out_.size() - out_pos_ - 4), acceleration_);
       // Keep the tail of the data in a stable buffer: `in_` is overwritten by the next block
       LZ4_saveDict(stream_, reinterpret_cast<char*>(hist_.data()), static_cast<int>(history_size_));
     }
     if (r <= 0) return Status::Corruption("lz4 compress error");
 
-    PutLe32(out_.data(), static_cast<uint32_t>(r));
-    if (const auto status = file_->Write(out_.data(), 4 + static_cast<size_t>(r)); !status) return status;
+    PutLe32(out_.data() + out_pos_, static_cast<uint32_t>(r));
+    out_pos_ += 4 + static_cast<size_t>(r);
 
     frame_in_ += pending_;
     pending_ = 0;
@@ -211,6 +236,7 @@ class FileWriterLz4 final : public FileWriterBase {
   std::vector<uint8_t> in_, out_, hist_;
   size_t pending_{0};
   size_t frame_in_{0};
+  size_t out_pos_{0};
   bool frame_open_ = false;
 };
 

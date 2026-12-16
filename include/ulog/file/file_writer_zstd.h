@@ -98,6 +98,8 @@ class FileWriterZstd final : public FileWriterBase {
       return status;
     }
 
+    ZSTD_CCtx_reset(zstd_cctx_, ZSTD_reset_session_only);
+    out_buffer_.pos = 0;
     zstd_frame_in_ = 0;
     config_file_limit_size_ = limit;
     return Status::OK();
@@ -162,13 +164,15 @@ class FileWriterZstd final : public FileWriterBase {
       }
 
       if (mode == ZSTD_e_end || out_buffer_.size == out_buffer_.pos) {
-        if (const auto status = file_->Write(out_buffer_.dst, out_buffer_.pos); !status) {
-          return status;
+        if (out_buffer_.pos > 0) {
+          if (const auto status = file_->Write(out_buffer_.dst, out_buffer_.pos); !status) {
+            return status;
+          }
+          out_buffer_.pos = 0;
         }
-        out_buffer_.pos = 0;
       }
 
-    } while (remaining != 0);
+    } while (remaining != 0 || in_buffer.pos < in_buffer.size);
 
     return Status::OK();
   }
