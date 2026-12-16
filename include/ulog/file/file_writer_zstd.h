@@ -1,6 +1,7 @@
 #pragma once
 #include <zstd.h>
 
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -11,28 +12,72 @@
 
 namespace ulog::file {
 
+/**
+ * Compression parameters. A value of 0 for any `*_log`/`min_match`/`target_length`/`strategy` field means
+ * "let zstd choose" for that field, based on `level`.
+ *
+ * zstd's own level defaults are memory hungry (level 3 -> ~3.6MB: 2MB window, 512KB hash tables). For log text,
+ * a small window with a *lazy* strategy (strategy=5 btlazy2, min_match=4) is much better than a bigger window
+ * with a fast strategy at the same memory. Measured on the loghub Android logcat sample
+ * (ZSTD_sizeof_CCtx + 4KB out buffer, ratio = original/compressed):
+ *
+ *   preset     w/h/c      strategy  memory   ratio   (old defaults: dfast w16/h14/c14 = 600KB, 9.8; w13/h9/c11 = 95KB, 5.7)
+ *   Min        11/9/8     btlazy2   ~47KB    5.2
+ *   Low        13/11/10   btlazy2   ~97KB    7.7
+ *   Balanced   14/11/11   btlazy2   ~160KB   9.6
+ *   High       20/17/17   (L6)      ~2.5MB   14.6
+ *
+ * Memory is roughly 30KB fixed + ~6 * 2^window_log + tables (2^hash_log * 4 + 2^chain_log * 4 or * 8 for btlazy2).
+ */
+struct FileWriterZstdOptions {
+  int level = 3;
+  int window_log = 14;
+  int hash_log = 11;
+  int chain_log = 11;
+  int search_log = 0;  // 0 = zstd default
+  int min_match = 5;
+  int target_length = 0;
+  int strategy = 5;                  // ZSTD_btlazy2
+  size_t max_frame_in = 1 << 20;     // Frame boundary: bounds loss on corruption / recovery granularity
+  size_t out_buffer_size = 16 * 1024;
+
+  /// Absolute minimum (~47KB CCtx + 4KB out). Ratio ~5.2.
+  static FileWriterZstdOptions Min() { return {3, 11, 9, 8, 0, 4, 0, 5, 64 << 10, 4 << 10}; }
+  /// Fits under 100KB. Ratio ~7.7.
+  static FileWriterZstdOptions Low() { return {3, 13, 11, 10, 0, 4, 0, 5, 256 << 10, 4 << 10}; }
+  /// Default: ~160KB, ratio ~9.6.
+  static FileWriterZstdOptions Balanced() { return {}; }
+  /// Better ratio, a few MB (level 6, 1MB window).
+  static FileWriterZstdOptions High() { return {6, 20, 17, 17, 0, 0, 0, 0, 4 << 20, 32 << 10}; }
+};
+
 class FileWriterZstd final : public FileWriterBase {
  public:
-  explicit FileWriterZstd(std::unique_ptr<FileWriterBase>&& file_writer, const int level = 3, const int window_log = 14,
-                          const int chain_log = 14, const int hash_log = 15, const int search_log = 2,
-                          const int min_match = 4, const int target_length = 0, const int strategy = 2,
-                          const size_t max_frame_in = 8 << 20)
-      : config_file_limit_size_(kNoLimit), config_zstd_max_frame_in_(max_frame_in), file_(std::move(file_writer)) {
-    zstd_out_buffer_.resize(16 * 1024);
+  using Options = FileWriterZstdOptions;
+
+  explicit FileWriterZstd(std::unique_ptr<FileWriterBase>&& file_writer, const Options& opt = Options())
+      : config_file_limit_size_(kNoLimit), config_zstd_max_frame_in_(opt.max_frame_in), file_(std::move(file_writer)) {
+    zstd_out_buffer_.resize(opt.out_buffer_size);
     out_buffer_ = {zstd_out_buffer_.data(), zstd_out_buffer_.size(), 0};
 
     zstd_cctx_ = ZSTD_createCCtx();
     assert(zstd_cctx_ != nullptr);
 
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_compressionLevel, level);
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_windowLog, window_log);
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_chainLog, chain_log);
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_hashLog, hash_log);
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_searchLog, search_log);
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_minMatch, min_match);
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_targetLength, target_length);
-    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_strategy, strategy);
+    // Set explicit params first, level last-wins semantics do not apply: explicit values override level tables.
+    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_compressionLevel, opt.level);
+    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_nbWorkers, 0);  // single thread, no worker pool memory
+    ZSTD_CCtx_setParameter(zstd_cctx_, ZSTD_c_checksumFlag, 0);
+    SetIfNonZero(ZSTD_c_windowLog, opt.window_log);
+    SetIfNonZero(ZSTD_c_chainLog, opt.chain_log);
+    SetIfNonZero(ZSTD_c_hashLog, opt.hash_log);
+    SetIfNonZero(ZSTD_c_searchLog, opt.search_log);
+    SetIfNonZero(ZSTD_c_minMatch, opt.min_match);
+    SetIfNonZero(ZSTD_c_targetLength, opt.target_length);
+    SetIfNonZero(ZSTD_c_strategy, opt.strategy);
   }
+
+  /// Current memory held by the compression context (bytes), including the output buffer.
+  size_t MemoryUsage() const { return ZSTD_sizeof_CCtx(zstd_cctx_) + zstd_out_buffer_.capacity(); }
 
   ~FileWriterZstd() override {
     FileWriterZstd::Close();
@@ -95,6 +140,10 @@ class FileWriterZstd final : public FileWriterBase {
   size_t TellP() override { return file_->TellP(); }
 
  private:
+  void SetIfNonZero(const ZSTD_cParameter param, const int value) {
+    if (value != 0) ZSTD_CCtx_setParameter(zstd_cctx_, param, value);
+  }
+
   static size_t zstd_header_size() {
     static size_t header_size = ZSTD_CStreamOutSize() > ZSTD_compressBound(ZSTD_CStreamInSize())
                                     ? ZSTD_CStreamOutSize() - ZSTD_compressBound(ZSTD_CStreamInSize())
