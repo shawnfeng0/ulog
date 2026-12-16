@@ -36,8 +36,16 @@ FetchContent_Declare(
         SOURCE_SUBDIR ulog_no_cmake  # only download, we compile lib/lz4.c ourselves
 )
 FetchContent_MakeAvailable(lz4_src)
-add_library(ulog_lz4 STATIC ${lz4_src_SOURCE_DIR}/lib/lz4.c)
+add_library(ulog_lz4 STATIC
+        ${lz4_src_SOURCE_DIR}/lib/lz4.c
+        ${lz4_src_SOURCE_DIR}/lib/lz4hc.c
+        ${lz4_src_SOURCE_DIR}/lib/lz4frame.c
+        ${lz4_src_SOURCE_DIR}/lib/xxhash.c
+)
 target_include_directories(ulog_lz4 PUBLIC ${lz4_src_SOURCE_DIR}/lib)
-target_compile_definitions(ulog_lz4 PUBLIC LZ4_MEMORY_USAGE=${ULOG_LZ4_MEMORY_USAGE})
+target_compile_definitions(ulog_lz4
+        PUBLIC LZ4_MEMORY_USAGE=${ULOG_LZ4_MEMORY_USAGE}
+        PRIVATE XXH_NAMESPACE=LZ4_
+)
 set_target_properties(ulog_lz4 PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(lz4::lz4 ALIAS ulog_lz4)
