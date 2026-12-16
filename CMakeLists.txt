@@ -30,8 +30,10 @@ target_include_directories(ulog PUBLIC include)
 include(cmake/zeroring.cmake)
 target_link_libraries(ulog PUBLIC zeroring::zeroring)
 
-if (ULOG_BUILD_TOOLS)
+if (ULOG_BUILD_TOOLS OR ULOG_BUILD_TESTS)
     include(cmake/zstd.cmake)
+    find_package(ZLIB REQUIRED)
+    include(cmake/lz4.cmake)
 endif ()
 
 # ulog_fmt: header-only C++ frontend with {fmt}-style format strings

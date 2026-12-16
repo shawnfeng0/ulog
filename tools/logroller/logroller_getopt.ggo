@@ -31,8 +31,20 @@ section "Compress options"
 option  "zstd-compress"     -   "Compress with zstd"
         flag off
 option  "zstd-params"       -   "Parameters for zstd compression,\
-\nlarger == more compression and memory (e.g., level=3,window-log=21,chain-log=16,hash-log=17)"
+\npreset=min|low|balanced|high (default balanced), then optional overrides: level,window-log,chain-log,hash-log,search-log,min-match,target-length,strategy,frame-size (e.g., preset=low,level=3,frame-size=512K). Larger == more compression and memory"
         string typestr="PARAMS" optional dependon="zstd-compress"
+
+option  "gzip-compress"     -   "Compress with deflate (gzip format, .gz); less memory than zstd below ~150KB"
+        flag off
+option  "gzip-params"       -   "Parameters for gzip compression,\
+\npreset=tiny|min|low|balanced|high (default balanced), then optional overrides: level,window-bits,mem-level,strategy,frame-size (e.g., preset=low,level=9)"
+        string typestr="PARAMS" optional dependon="gzip-compress"
+
+option  "lz4-compress"      -   "Compress with LZ4 (standard .lz4 frame, linked small blocks); fastest, best below ~12KB of memory"
+        flag off
+option  "lz4-params"        -   "Parameters for lz4 compression,\\
+\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K)"
+        string typestr="PARAMS" optional dependon="lz4-compress"
 
 text "\nThe SIZE parameter units are K, M, G (power of 1024). If the unit is not specified, the default is bytes."
 text "\nThe TIME parameter units are s, sec, ms, min, hour. If the unit is not specified, the default is seconds."

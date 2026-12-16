@@ -31,7 +31,7 @@ extern "C" {
 
 #ifndef CMDLINE_PARSER_VERSION
 /** @brief the program version */
-#define CMDLINE_PARSER_VERSION "0.6.0"
+#define CMDLINE_PARSER_VERSION "0.6.1"
 #endif
 
 /** @brief Where the command line options are stored */
@@ -68,11 +68,24 @@ struct gengetopt_args_info
   int zstd_compress_flag;	/**< @brief Compress with zstd (default=off).  */
   const char *zstd_compress_help; /**< @brief Compress with zstd help description.  */
   char * zstd_params_arg;	/**< @brief Parameters for zstd compression,
-  larger == more compression and memory (e.g., level=3,window-log=21,chain-log=16,hash-log=17).  */
+  preset=min|low|balanced|high (default balanced), then optional overrides: level,window-log,chain-log,hash-log,search-log,min-match,target-length,strategy,frame-size (e.g., preset=low,level=3,frame-size=512K). Larger == more compression and memory.  */
   char * zstd_params_orig;	/**< @brief Parameters for zstd compression,
-  larger == more compression and memory (e.g., level=3,window-log=21,chain-log=16,hash-log=17) original value given at command line.  */
+  preset=min|low|balanced|high (default balanced), then optional overrides: level,window-log,chain-log,hash-log,search-log,min-match,target-length,strategy,frame-size (e.g., preset=low,level=3,frame-size=512K). Larger == more compression and memory original value given at command line.  */
   const char *zstd_params_help; /**< @brief Parameters for zstd compression,
-  larger == more compression and memory (e.g., level=3,window-log=21,chain-log=16,hash-log=17) help description.  */
+  preset=min|low|balanced|high (default balanced), then optional overrides: level,window-log,chain-log,hash-log,search-log,min-match,target-length,strategy,frame-size (e.g., preset=low,level=3,frame-size=512K). Larger == more compression and memory help description.  */
+  int gzip_compress_flag;	/**< @brief Compress with deflate (gzip format, .gz); less memory than zstd below ~150KB (default=off).  */
+  const char *gzip_compress_help; /**< @brief Compress with deflate (gzip format, .gz); less memory than zstd below ~150KB help description.  */
+  char * gzip_params_arg;	/**< @brief Parameters for gzip compression,
+  preset=tiny|min|low|balanced|high (default balanced), then optional overrides: level,window-bits,mem-level,strategy,frame-size (e.g., preset=low,level=9).  */
+  char * gzip_params_orig;	/**< @brief Parameters for gzip compression,
+  preset=tiny|min|low|balanced|high (default balanced), then optional overrides: level,window-bits,mem-level,strategy,frame-size (e.g., preset=low,level=9) original value given at command line.  */
+  const char *gzip_params_help; /**< @brief Parameters for gzip compression,
+  preset=tiny|min|low|balanced|high (default balanced), then optional overrides: level,window-bits,mem-level,strategy,frame-size (e.g., preset=low,level=9) help description.  */
+  int lz4_compress_flag;	/**< @brief Compress with LZ4 (standard .lz4 frame, linked small blocks); fastest, best below ~12KB of memory (default=off).  */
+  const char *lz4_compress_help; /**< @brief Compress with LZ4 (standard .lz4 frame, linked small blocks); fastest, best below ~12KB of memory help description.  */
+  char * lz4_params_arg;	/**< @brief Parameters for lz4 compression,\\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K).  */
+  char * lz4_params_orig;	/**< @brief Parameters for lz4 compression,\\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K) original value given at command line.  */
+  const char *lz4_params_help; /**< @brief Parameters for lz4 compression,\\\npreset=tiny|low|balanced|high (default balanced), then optional overrides: block-size,history-size,acceleration,frame-size (e.g., preset=tiny,history-size=4K) help description.  */
   
   unsigned int help_given ;	/**< @brief Whether help was given.  */
   unsigned int version_given ;	/**< @brief Whether version was given.  */
@@ -85,6 +98,10 @@ struct gengetopt_args_info
   unsigned int fifo_size_given ;	/**< @brief Whether fifo-size was given.  */
   unsigned int zstd_compress_given ;	/**< @brief Whether zstd-compress was given.  */
   unsigned int zstd_params_given ;	/**< @brief Whether zstd-params was given.  */
+  unsigned int gzip_compress_given ;	/**< @brief Whether gzip-compress was given.  */
+  unsigned int gzip_params_given ;	/**< @brief Whether gzip-params was given.  */
+  unsigned int lz4_compress_given ;	/**< @brief Whether lz4-compress was given.  */
+  unsigned int lz4_params_given ;	/**< @brief Whether lz4-params was given.  */
 
 } ;
 

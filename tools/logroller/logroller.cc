@@ -13,12 +13,12 @@
 #include "cmdline.h"
 #include "ulog/file/file_writer_buffered_io.h"
 #include "ulog/file/file_writer_unbuffered_io.h"
+#include "ulog/file/file_writer_deflate.h"
+#include "ulog/file/file_writer_lz4.h"
 #include "ulog/file/file_writer_zstd.h"
 #include "ulog/file/sink_async_wrapper.h"
 #include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
-
-#define ZSTD_DEFAULT_LEVEL 3
 
 static auto to_bytes(const std::string &size_str) {
   size_t i = 0;
@@ -105,25 +105,86 @@ int main(const int argc, char *argv[]) {
     std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
     if (ext.find(".zst") == std::string::npos) filename += ".zst";
 
-    // Parse zstd parameters
-    if (args_info.zstd_params_given) {
-      const std::map<std::string, std::string> result = ParseParametersMap(args_info.zstd_params_arg);
-      file_writer = std::make_unique<ulog::file::FileWriterZstd>(
-          std::make_unique<ulog::file::FileWriterUnbufferedIo>(),
-          result.count("level") ? std::stoi(result.at("level")) : ZSTD_DEFAULT_LEVEL,
-          result.count("window-log") ? std::stoi(result.at("window-log")) : 0,
-          result.count("chain-log") ? std::stoi(result.at("chain-log")) : 0,
-          result.count("hash-log") ? std::stoi(result.at("hash-log")) : 0,
-          result.count("search-log") ? std::stoi(result.at("search-log")) : 0,
-          result.count("min-match") ? std::stoi(result.at("min-match")) : 0,
-          result.count("target-length") ? std::stoi(result.at("target-length")) : 0,
-          result.count("strategy") ? std::stoi(result.at("strategy")) : 0);
-
-      // No zstd parameters
-    } else {
-      file_writer =
-          std::make_unique<ulog::file::FileWriterZstd>(std::make_unique<ulog::file::FileWriterUnbufferedIo>());
+    // Parse zstd parameters: start from a preset, then override individual keys
+    ulog::file::FileWriterZstd::Options opt;
+    std::map<std::string, std::string> result;
+    if (args_info.zstd_params_given) result = ParseParametersMap(args_info.zstd_params_arg);
+    if (const auto it = result.find("preset"); it != result.end()) {
+      if (it->second == "min") opt = ulog::file::FileWriterZstd::Options::Min();
+      else if (it->second == "low") opt = ulog::file::FileWriterZstd::Options::Low();
+      else if (it->second == "high") opt = ulog::file::FileWriterZstd::Options::High();
+      else if (it->second != "balanced") {
+        ULOG_ERROR("unknown zstd preset: %s (min|low|balanced|high)\n", it->second.c_str());
+        exit(1);
+      }
     }
+    auto set_int = [&](const char *key, int &dst) {
+      if (const auto it = result.find(key); it != result.end()) dst = std::stoi(it->second);
+    };
+    set_int("level", opt.level);
+    set_int("window-log", opt.window_log);
+    set_int("chain-log", opt.chain_log);
+    set_int("hash-log", opt.hash_log);
+    set_int("search-log", opt.search_log);
+    set_int("min-match", opt.min_match);
+    set_int("target-length", opt.target_length);
+    set_int("strategy", opt.strategy);
+    if (const auto it = result.find("frame-size"); it != result.end()) opt.max_frame_in = to_bytes(it->second);
+    file_writer = std::make_unique<ulog::file::FileWriterZstd>(
+        std::make_unique<ulog::file::FileWriterUnbufferedIo>(), opt);
+
+    // Deflate (gzip) compression
+  } else if (args_info.gzip_compress_flag) {
+    std::string basename, ext;
+    std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
+    if (ext.find(".gz") == std::string::npos) filename += ".gz";
+
+    ulog::file::FileWriterDeflate::Options opt;
+    std::map<std::string, std::string> result;
+    if (args_info.gzip_params_given) result = ParseParametersMap(args_info.gzip_params_arg);
+    if (const auto it = result.find("preset"); it != result.end()) {
+      if (it->second == "tiny") opt = ulog::file::FileWriterDeflate::Options::Tiny();
+      else if (it->second == "min") opt = ulog::file::FileWriterDeflate::Options::Min();
+      else if (it->second == "low") opt = ulog::file::FileWriterDeflate::Options::Low();
+      else if (it->second == "high") opt = ulog::file::FileWriterDeflate::Options::High();
+      else if (it->second != "balanced") {
+        ULOG_ERROR("unknown gzip preset: %s (tiny|min|low|balanced|high)\n", it->second.c_str());
+        exit(1);
+      }
+    }
+    auto set_int = [&](const char *key, int &dst) {
+      if (const auto it = result.find(key); it != result.end()) dst = std::stoi(it->second);
+    };
+    set_int("level", opt.level);
+    set_int("window-bits", opt.window_bits);
+    set_int("mem-level", opt.mem_level);
+    set_int("strategy", opt.strategy);
+    if (const auto it = result.find("frame-size"); it != result.end()) opt.max_frame_in = to_bytes(it->second);
+    file_writer = std::make_unique<ulog::file::FileWriterDeflate>(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), opt);
+
+    // LZ4 compression
+  } else if (args_info.lz4_compress_flag) {
+    std::string basename, ext;
+    std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
+    if (ext.find(".lz4") == std::string::npos) filename += ".lz4";
+
+    ulog::file::FileWriterLz4::Options opt;
+    std::map<std::string, std::string> result;
+    if (args_info.lz4_params_given) result = ParseParametersMap(args_info.lz4_params_arg);
+    if (const auto it = result.find("preset"); it != result.end()) {
+      if (it->second == "tiny") opt = ulog::file::FileWriterLz4::Options::Tiny();
+      else if (it->second == "low") opt = ulog::file::FileWriterLz4::Options::Low();
+      else if (it->second == "high") opt = ulog::file::FileWriterLz4::Options::High();
+      else if (it->second != "balanced") {
+        ULOG_ERROR("unknown lz4 preset: %s (tiny|low|balanced|high)\n", it->second.c_str());
+        exit(1);
+      }
+    }
+    if (const auto it = result.find("block-size"); it != result.end()) opt.block_size = to_bytes(it->second);
+    if (const auto it = result.find("history-size"); it != result.end()) opt.history_size = to_bytes(it->second);
+    if (const auto it = result.find("acceleration"); it != result.end()) opt.acceleration = std::stoi(it->second);
+    if (const auto it = result.find("frame-size"); it != result.end()) opt.max_frame_in = to_bytes(it->second);
+    file_writer = std::make_unique<ulog::file::FileWriterLz4>(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), opt);
 
     // No compression
   } else {

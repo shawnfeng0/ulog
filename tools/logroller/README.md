@@ -23,8 +23,21 @@ The `log.txt` can be viewed in real time using `tail -F /tmp/example/log.txt`.
 ## Advanced Usage
 
 ```shell
-your_program | logroller --file-path /tmp/example/log.txt --file-size=10MB --max-files=8 --flush-interval=3s --zstd-compress --zstd-params=level=3,window-log=16,chain-log=12,hash-log=13 
+your_program | logroller --file-path /tmp/example/log.txt --file-size=10MB --max-files=8 --flush-interval=3s --zstd-compress --zstd-params=preset=low,level=3,frame-size=512K 
 ```
+
+Compression backend by compressor memory budget (measured on real logs):
+
+| Budget | Backend | Example |
+|---|---|---|
+| < 12KB | LZ4 (build with `-DULOG_LZ4_MEMORY_USAGE=12`) | `--lz4-compress --lz4-params=preset=tiny` |
+| 12KB - 100KB | gzip | `--gzip-compress --gzip-params=preset=tiny` (~32KB) |
+| > 150KB | zstd | `--zstd-compress --zstd-params=preset=balanced` |
+| speed first | LZ4 | `--lz4-compress --lz4-params=preset=high` |
+
+Dependencies: zstd/zlib/lz4 are taken from the system (or an external CMake package) when available; zstd is
+fetched only if missing, and lz4 is built from source only if missing or `ULOG_LZ4_MEMORY_USAGE` is not 14.
+LZ4 output is a standard `.lz4` frame (`lz4 -d` works).
 
 Please refer to the following command line options for more advanced usage.
 
