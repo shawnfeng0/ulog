@@ -1,9 +1,14 @@
 #include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <cstring>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -19,6 +24,8 @@
 #include "ulog/file/sink_async_wrapper.h"
 #include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
+
+static volatile sig_atomic_t g_stop = 0;
 
 static auto to_bytes(const std::string &size_str) {
   size_t i = 0;
@@ -212,15 +219,41 @@ int main(const int argc, char *argv[]) {
   const size_t reverse_size = std::min(4ULL * 1024, fifo_size / 8);
   auto writer = async_rotate.CreateProducer();
 
+  // Graceful shutdown: SIGINT/SIGTERM stop the read loop so the async sink drains and flushes on destruction.
+  {
+    struct sigaction sa {};
+    sa.sa_handler = [](int) { g_stop = 1; };
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;  // no SA_RESTART: poll() must return EINTR so we can notice the flag
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+  }
+
   pollfd fds{.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
-  while (poll(&fds, 1, -1) >= 0) {
+  while (!g_stop) {
+    const int pr = poll(&fds, 1, -1);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      ULOG_ERROR("poll failed: %s", strerror(errno));
+      break;
+    }
+    if (pr == 0) continue;
+    if (fds.revents & (POLLERR | POLLNVAL)) break;
+
     auto res = writer.reserve(reverse_size);
     if (!res) break;
 
     const auto real_size = read(STDIN_FILENO, res.raw_bytes().data, reverse_size);
 
+    if (real_size < 0) {
+      res.cancel();
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      ULOG_ERROR("read failed: %s", strerror(errno));
+      break;
+    }
+
     // End of input
-    if (real_size <= 0) {
+    if (real_size == 0) {
       res.cancel();
       break;
     }
