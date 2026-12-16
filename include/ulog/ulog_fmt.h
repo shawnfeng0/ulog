@@ -193,8 +193,8 @@ constexpr level_info kLevelTable[] = {
 };
 
 inline int get_pid() noexcept {
-  static const int pid = static_cast<int>(::getpid());
-  return pid;
+  // Not cached: stays correct after fork().
+  return static_cast<int>(::getpid());
 }
 
 inline long get_tid() noexcept {
@@ -360,7 +360,8 @@ class Logger {
       const uint64_t us = detail::real_time_us();
       const time_t   s  = static_cast<time_t>(us / 1000000);
       const int      ms = static_cast<int>((us % 1000000) / 1000);
-      struct tm      lt = *localtime(&s);  // NOLINT: same approach as C core
+      struct tm      lt{};
+      if (!localtime_r(&s, &lt)) { lt = tm{}; lt.tm_year = 70; lt.tm_mday = 1; }
       out += detail::do_format("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} ",
                                lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
                                lt.tm_hour, lt.tm_min, lt.tm_sec, ms);

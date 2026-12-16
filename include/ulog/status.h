@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdio>
 #include <string>
+#include <utility>
 
 // Reference from leveldb
 namespace ulog {
@@ -29,6 +30,7 @@ class Status {
 
     } else {
       delete error_;
+      error_ = nullptr;
     }
 
     code_ = rhs.code_;

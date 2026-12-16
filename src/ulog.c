@@ -34,11 +34,8 @@ static inline int logger_printf(void *unused, const char *str) {
 }
 
 static inline int logger_get_pid() {
-  static int process_id = -1;
-  if (process_id == -1) {
-    process_id = getpid();
-  }
-  return process_id;
+  // Not cached: a cached value would be racy and stale after fork().
+  return (int)getpid();
 }
 
 // Get and thread id
@@ -220,7 +217,7 @@ void logger_raw(struct ulog_s *logger, enum ulog_level_e level, const char *fmt,
 
 void logger_log_with_header(struct ulog_s *logger, enum ulog_level_e level, const char *file, const char *func,
                             uint32_t line, bool newline, bool flush, const char *fmt, ...) {
-  if (!is_logger_valid(logger) || !fmt || level < logger->log_level_) return;
+  if (!is_logger_valid(logger) || !fmt || (unsigned)level >= ULOG_LEVEL_NUMBER || level < logger->log_level_) return;
 
   struct ulog_buffer_s log_buffer;
   logger_buffer_init(&log_buffer);
@@ -239,7 +236,8 @@ void logger_log_with_header(struct ulog_s *logger, enum ulog_level_e level, cons
   if (logger_check_format(logger, ULOG_F_TIME)) {
     uint64_t time_ms = logger_real_time_us() / 1000;
     time_t time_s = (time_t)(time_ms / 1000);
-    struct tm lt = *localtime(&time_s);
+    struct tm lt;
+    if (!localtime_r(&time_s, &lt)) memset(&lt, 0, sizeof(lt)), lt.tm_year = 70, lt.tm_mday = 1;
     logger_snprintf(&log_buffer, "%04d-%02d-%02d %02d:%02d:%02d.%03d ", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
                     lt.tm_hour, lt.tm_min, lt.tm_sec, (int)(time_ms % 1000));
   }

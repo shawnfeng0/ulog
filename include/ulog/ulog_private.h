@@ -50,17 +50,21 @@ struct ulog_buffer_s {
 
 static inline void logger_buffer_init(struct ulog_buffer_s *log_buf) {
   log_buf->cur_buf_ptr_ = log_buf->log_out_buf_;
+  log_buf->log_out_buf_[0] = '\0';
 }
 
 static inline int logger_vsnprintf(struct ulog_buffer_s *buffer,
                                    const char *fmt, va_list ap) {
   char *buffer_end = buffer->log_out_buf_ + sizeof(buffer->log_out_buf_);
-  ssize_t buffer_length = buffer_end - buffer->cur_buf_ptr_;
+  int buffer_length = (int)(buffer_end - buffer->cur_buf_ptr_);
 
   int expected_length =
       vsnprintf((buffer)->cur_buf_ptr_, buffer_length, fmt, ap);
 
-  if (expected_length < buffer_length) {
+  if (expected_length < 0) {
+    // Encoding error: keep what is already in the buffer, NUL-terminated
+    *buffer->cur_buf_ptr_ = '\0';
+  } else if (expected_length < buffer_length) {
     buffer->cur_buf_ptr_ += expected_length;
   } else {
     // The buffer is filled, pointing to terminating null byte ('\0')

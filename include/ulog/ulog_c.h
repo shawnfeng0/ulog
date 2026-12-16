@@ -83,13 +83,13 @@ void logger_set_output_level(struct ulog_s *logger, enum ulog_level_e level);
  */
 void logger_enable_output(struct ulog_s *logger, bool enable);
 
-#define ULOG_F_COLOR 1 << 0       // Enable color output (default=on)
-#define ULOG_F_NUMBER 1 << 1      // Enable line number output (default=off)
-#define ULOG_F_TIME 1 << 2        // Enable time output (default=on)
-#define ULOG_F_PROCESS_ID 1 << 3  // Enable process id output (default=on)
-#define ULOG_F_LEVEL 1 << 4       // Enable log level output (default=on)
-#define ULOG_F_FILE_LINE 1 << 5   // Enable file line output (default=on)
-#define ULOG_F_FUNCTION 1 << 6    // Enable function name output (default=on)
+#define ULOG_F_COLOR (1u << 0)       // Enable color output (default=on)
+#define ULOG_F_NUMBER (1u << 1)      // Enable line number output (default=off)
+#define ULOG_F_TIME (1u << 2)        // Enable time output (default=on)
+#define ULOG_F_PROCESS_ID (1u << 3)  // Enable process id output (default=on)
+#define ULOG_F_LEVEL (1u << 4)       // Enable log level output (default=on)
+#define ULOG_F_FILE_LINE (1u << 5)   // Enable file line output (default=on)
+#define ULOG_F_FUNCTION (1u << 6)    // Enable function name output (default=on)
 
 /**
  * Enable log format, can use (ULOG_F_XXX | ULOG_F_XXX) combination
