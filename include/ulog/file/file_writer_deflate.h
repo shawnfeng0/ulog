@@ -111,8 +111,7 @@ class FileWriterDeflate final : public FileWriterBase {
       frame_in_ = 0;
     }
 
-    file_->Flush();
-    return Status::OK();
+    return file_->Flush();
   }
 
   Status Close() override {

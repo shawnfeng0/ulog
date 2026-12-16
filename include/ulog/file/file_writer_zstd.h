@@ -57,7 +57,7 @@ class FileWriterZstd final : public FileWriterBase {
 
   explicit FileWriterZstd(std::unique_ptr<FileWriterBase>&& file_writer, const Options& opt = Options())
       : config_file_limit_size_(kNoLimit), config_zstd_max_frame_in_(opt.max_frame_in), file_(std::move(file_writer)) {
-    zstd_out_buffer_.resize(opt.out_buffer_size);
+    zstd_out_buffer_.resize(opt.out_buffer_size > 0 ? opt.out_buffer_size : ZSTD_CStreamOutSize());
     out_buffer_ = {zstd_out_buffer_.data(), zstd_out_buffer_.size(), 0};
 
     zstd_cctx_ = ZSTD_createCCtx();
@@ -128,8 +128,7 @@ class FileWriterZstd final : public FileWriterBase {
       zstd_frame_in_ = 0;
     }
 
-    file_->Flush();
-    return Status::OK();
+    return file_->Flush();
   }
 
   Status Close() override {

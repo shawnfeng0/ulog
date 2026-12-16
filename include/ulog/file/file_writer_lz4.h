@@ -124,8 +124,7 @@ class FileWriterLz4 final : public FileWriterBase {
     // End the frame on flush so the file is a complete, decodable stream at any flush point
     if (const auto status = EndFrame(); !status) return status;
 
-    file_->Flush();
-    return Status::OK();
+    return file_->Flush();
   }
 
   Status Close() override {
@@ -211,8 +210,10 @@ class FileWriterLz4 final : public FileWriterBase {
       r = LZ4_compress_fast_continue(stream_, reinterpret_cast<const char*>(in_.data()),
                                      reinterpret_cast<char*>(out_.data() + out_pos_ + 4), static_cast<int>(pending_),
                                      static_cast<int>(out_.size() - out_pos_ - 4), acceleration_);
-      // Keep the tail of the data in a stable buffer: `in_` is overwritten by the next block
-      LZ4_saveDict(stream_, reinterpret_cast<char*>(hist_.data()), static_cast<int>(history_size_));
+      if (r > 0) {
+        // Keep the tail of the data in a stable buffer: `in_` is overwritten by the next block
+        LZ4_saveDict(stream_, reinterpret_cast<char*>(hist_.data()), static_cast<int>(history_size_));
+      }
     }
     if (r <= 0) return Status::Corruption("lz4 compress error");
 
