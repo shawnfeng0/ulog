@@ -26,12 +26,17 @@ class FileWriterBufferedIo final : public FileWriterBase {
       return Status::Corruption("Error creating directory", filename);
     }
 
-    file_stream_.open(filename, truncate ? std::ios::trunc : std::ios::app);
+    file_stream_.open(filename, std::ios::binary | std::ios::out | (truncate ? std::ios::trunc : std::ios::app | std::ios::ate));
     if (!file_stream_) {
       return Status::IOError("Error opening file", filename);
     }
 
-    file_write_size_ = file_stream_.tellp();
+    const auto pos = file_stream_.tellp();
+    if (pos < 0) {
+      file_stream_.close();
+      return Status::IOError("Error seeking file", filename);
+    }
+    file_write_size_ = static_cast<size_t>(pos);
     file_limit_size_ = limit;
     return Status::OK();
   }
@@ -41,7 +46,8 @@ class FileWriterBufferedIo final : public FileWriterBase {
       return Status::Corruption("Not opened");
     }
 
-    if (file_write_size_ + length > file_limit_size_) {
+    if (file_limit_size_ != kNoLimit &&
+        (length > file_limit_size_ || file_write_size_ > file_limit_size_ - length)) {
       return Status::Full();
     }
 
@@ -59,6 +65,7 @@ class FileWriterBufferedIo final : public FileWriterBase {
     }
 
     file_stream_.flush();
+    if (!file_stream_.good()) return Status::IOError("Error flushing file");
     return Status::OK();
   }
 
@@ -68,7 +75,10 @@ class FileWriterBufferedIo final : public FileWriterBase {
     }
 
     file_stream_.close();
-
+    if (file_stream_.fail()) {
+      file_stream_.clear();
+      return Status::IOError("Error closing file");
+    }
     return Status::OK();
   }
 

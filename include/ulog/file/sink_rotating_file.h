@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <chrono>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -56,10 +58,11 @@ class SinkRotatingFile final : public SinkBase {
       ULOG_ERROR("Failed to open file: %s", status.ToString().c_str());
     }
 
-    if (cb_file_head_) {
+    // Only write the header into an empty file (appending to an existing file must not duplicate it).
+    if (cb_file_head_ && writer_->TellP() == 0) {
       const auto head_data = cb_file_head_();
       if (const auto status = writer_->Write(head_data.data(), head_data.size()); !status) {
-        ULOG_ERROR("Failed to write file header");
+        ULOG_ERROR("Failed to write file header: %s", status.ToString().c_str());
       }
     }
   }
@@ -72,7 +75,9 @@ class SinkRotatingFile final : public SinkBase {
     Status status = writer_->Write(data, len);
 
     if (status.IsFull()) {
-      writer_->Close();
+      if (const auto close_status = writer_->Close(); !close_status) {
+        ULOG_ERROR("Failed to close file before rotation: %s", close_status.ToString().c_str());
+      }
       rotator_->Rotate();
 
       status = writer_->Open(rotator_->LatestFilename(), true, file_size_);
@@ -88,7 +93,13 @@ class SinkRotatingFile final : public SinkBase {
         }
       }
 
-      return writer_->Write(data, len);
+      status = writer_->Write(data, len);
+      // A single record larger than the file limit can never fit. Report it as an error rather than Full,
+      // otherwise callers (e.g. the async wrapper) would treat the sink as permanently full.
+      if (status.IsFull()) {
+        return Status::InvalidArgument("Record exceeds file size limit", std::to_string(len));
+      }
+      return status;
     }
 
     return status;
