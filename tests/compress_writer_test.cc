@@ -1,5 +1,5 @@
 //
-// Round-trip tests for the compressing file writers (zstd / gzip / lz4).
+// Round-trip, flush, size-limit, crash-boundary and truncation tests for zstd / gzip / lz4 writers.
 //
 #include <lz4frame.h>
 #include <zlib.h>
@@ -37,7 +37,8 @@ std::string MakeLog(size_t bytes) {
     ts += rng() % 50;
     char line[256];
     snprintf(line, sizeof(line), "12-16 10:%02d:%02d.%03d %5u %5u %c %s: event=%u value=%x state=%s\n", (ts / 60000) % 60,
-             (ts / 1000) % 60, ts % 1000, 1000 + static_cast<unsigned>(rng() % 30), 1000 + static_cast<unsigned>(rng() % 30), "VDIWE"[rng() % 5], kTags[rng() % 5],
+             (ts / 1000) % 60, ts % 1000, 1000 + static_cast<unsigned>(rng() % 30),
+             1000 + static_cast<unsigned>(rng() % 30), "VDIWE"[rng() % 5], kTags[rng() % 5],
              static_cast<unsigned>(rng() % 100), static_cast<unsigned>(rng()), (rng() % 3) ? "idle" : "busy");
     out += line;
   }
@@ -49,124 +50,170 @@ std::string ReadFile(const std::string& path) {
   return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
-std::string DecodeGzip(const std::string& in) {
+struct DecodeResult {
   std::string out;
+  bool clean_eof = false;
+  bool error = false;
+};
+
+DecodeResult DecodeGzipEx(const std::string& in) {
+  DecodeResult res{{}, in.empty(), false};
+  if (in.empty()) return res;
   z_stream z{};
-  EXPECT_EQ(inflateInit2(&z, 15 + 32), Z_OK);
+  if (inflateInit2(&z, 15 + 32) != Z_OK) {
+    res.error = true;
+    return res;
+  }
   z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
   z.avail_in = static_cast<uInt>(in.size());
   std::vector<char> buf(64 * 1024);
   while (z.avail_in > 0) {  // concatenated gzip members
-    int ret;
-    do {
+    res.clean_eof = false;
+    while (true) {
       z.next_out = reinterpret_cast<Bytef*>(buf.data());
       z.avail_out = static_cast<uInt>(buf.size());
-      ret = inflate(&z, Z_NO_FLUSH);
-      EXPECT_TRUE(ret == Z_OK || ret == Z_STREAM_END) << ret;
-      if (ret != Z_OK && ret != Z_STREAM_END) return out;
-      out.append(buf.data(), buf.size() - z.avail_out);
-    } while (ret != Z_STREAM_END);
-    inflateReset(&z);
+      const int ret = inflate(&z, Z_NO_FLUSH);
+      res.out.append(buf.data(), buf.size() - z.avail_out);
+      if (ret == Z_STREAM_END) {
+        res.clean_eof = true;
+        inflateReset(&z);
+        break;
+      }
+      if (ret == Z_BUF_ERROR && z.avail_in == 0) {
+        break;  // truncated stream
+      }
+      if (ret != Z_OK) {
+        res.error = true;
+        break;
+      }
+      if (z.avail_in == 0 && z.avail_out > 0) {
+        break;  // consumed all input without reaching end of member
+      }
+    }
+    if (res.error || !res.clean_eof) break;
   }
   inflateEnd(&z);
-  return out;
+  return res;
 }
 
-std::string DecodeZstd(const std::string& in) {
-  std::string out;
+DecodeResult DecodeZstdEx(const std::string& in) {
+  DecodeResult res{{}, true, false};
   ZSTD_DCtx* d = ZSTD_createDCtx();
+  if (!d) {
+    res.error = true;
+    res.clean_eof = false;
+    return res;
+  }
   ZSTD_inBuffer ib{in.data(), in.size(), 0};
   std::vector<char> buf(64 * 1024);
-  while (ib.pos < ib.size) {  // concatenated frames
+  size_t last_r = 0;
+  while (ib.pos < ib.size || last_r > 0) {  // concatenated frames
+    const size_t prev_in = ib.pos;
     ZSTD_outBuffer ob{buf.data(), buf.size(), 0};
-    const size_t r = ZSTD_decompressStream(d, &ob, &ib);
-    EXPECT_FALSE(ZSTD_isError(r)) << ZSTD_getErrorName(r);
-    if (ZSTD_isError(r)) break;
-    out.append(buf.data(), ob.pos);
+    last_r = ZSTD_decompressStream(d, &ob, &ib);
+    res.out.append(buf.data(), ob.pos);
+    if (ZSTD_isError(last_r)) {
+      res.error = true;
+      break;
+    }
+    if (ib.pos == prev_in && ob.pos == 0) break;  // truncated input
   }
+  res.clean_eof = (last_r == 0 && !res.error);
   ZSTD_freeDCtx(d);
-  return out;
+  return res;
 }
 
-std::string DecodeLz4(const std::string& in) {
-  std::string out;
+DecodeResult DecodeLz4Ex(const std::string& in) {
+  DecodeResult res{{}, true, false};
   LZ4F_dctx* d = nullptr;
-  EXPECT_FALSE(LZ4F_isError(LZ4F_createDecompressionContext(&d, LZ4F_VERSION)));
+  if (LZ4F_isError(LZ4F_createDecompressionContext(&d, LZ4F_VERSION))) {
+    res.error = true;
+    res.clean_eof = false;
+    return res;
+  }
   const char* src = in.data();
   size_t left = in.size();
   std::vector<char> buf(256 * 1024);
-  while (left > 0) {  // concatenated frames
+  size_t last_r = 0;
+  while (left > 0 || last_r > 0) {  // concatenated frames
     size_t dst_size = buf.size(), src_size = left;
-    const size_t r = LZ4F_decompress(d, buf.data(), &dst_size, src, &src_size, nullptr);
-    EXPECT_FALSE(LZ4F_isError(r)) << LZ4F_getErrorName(r);
-    if (LZ4F_isError(r)) break;
-    out.append(buf.data(), dst_size);
+    last_r = LZ4F_decompress(d, buf.data(), &dst_size, src, &src_size, nullptr);
+    res.out.append(buf.data(), dst_size);
+    if (LZ4F_isError(last_r)) {
+      res.error = true;
+      break;
+    }
     src += src_size;
     left -= src_size;
-    if (src_size == 0 && dst_size == 0) break;
+    if (src_size == 0 && dst_size == 0) break;  // truncated input
   }
+  res.clean_eof = (last_r == 0 && !res.error);
   LZ4F_freeDecompressionContext(d);
-  return out;
+  return res;
 }
 
 using WriterFactory = std::function<std::unique_ptr<FileWriterBase>()>;
-using Decoder = std::function<std::string(const std::string&)>;
+using DecoderEx = std::function<DecodeResult(const std::string&)>;
 
 struct Case {
   const char* name;
   WriterFactory make;
-  Decoder decode;
+  DecoderEx decode_ex;
 };
 
 std::unique_ptr<FileWriterBase> Io() { return std::make_unique<FileWriterUnbufferedIo>(); }
 
 std::vector<Case> Cases() {
   return {
-      {"zstd_min", [] { return std::make_unique<FileWriterZstd>(Io(), FileWriterZstdOptions::Min()); }, DecodeZstd},
+      {"zstd_min", [] { return std::make_unique<FileWriterZstd>(Io(), FileWriterZstdOptions::Min()); }, DecodeZstdEx},
       {"zstd_balanced", [] { return std::make_unique<FileWriterZstd>(Io(), FileWriterZstdOptions::Balanced()); },
-       DecodeZstd},
+       DecodeZstdEx},
       {"zstd_small_frames",
        [] {
          auto o = FileWriterZstdOptions::Low();
          o.max_frame_in = 4096;
          return std::make_unique<FileWriterZstd>(Io(), o);
        },
-       DecodeZstd},
+       DecodeZstdEx},
       {"gzip_tiny", [] { return std::make_unique<FileWriterDeflate>(Io(), FileWriterDeflateOptions::Tiny()); },
-       DecodeGzip},
+       DecodeGzipEx},
+      {"gzip_balanced", [] { return std::make_unique<FileWriterDeflate>(Io(), FileWriterDeflateOptions::Balanced()); },
+       DecodeGzipEx},
       {"gzip_high", [] { return std::make_unique<FileWriterDeflate>(Io(), FileWriterDeflateOptions::High()); },
-       DecodeGzip},
+       DecodeGzipEx},
       {"gzip_small_frames",
        [] {
          auto o = FileWriterDeflateOptions::Min();
          o.max_frame_in = 4096;
          return std::make_unique<FileWriterDeflate>(Io(), o);
        },
-       DecodeGzip},
-      {"lz4_tiny", [] { return std::make_unique<FileWriterLz4>(Io(), FileWriterLz4Options::Tiny()); }, DecodeLz4},
+       DecodeGzipEx},
+      {"lz4_tiny", [] { return std::make_unique<FileWriterLz4>(Io(), FileWriterLz4Options::Tiny()); }, DecodeLz4Ex},
       {"lz4_balanced", [] { return std::make_unique<FileWriterLz4>(Io(), FileWriterLz4Options::Balanced()); },
-       DecodeLz4},
-      {"lz4_high", [] { return std::make_unique<FileWriterLz4>(Io(), FileWriterLz4Options::High()); }, DecodeLz4},
+       DecodeLz4Ex},
+      {"lz4_high", [] { return std::make_unique<FileWriterLz4>(Io(), FileWriterLz4Options::High()); }, DecodeLz4Ex},
       {"lz4_independent",
        [] {
          auto o = FileWriterLz4Options::Tiny();
          o.history_size = 0;
          return std::make_unique<FileWriterLz4>(Io(), o);
        },
-       DecodeLz4},
+       DecodeLz4Ex},
       {"lz4_small_frames",
        [] {
          auto o = FileWriterLz4Options::Tiny();
          o.max_frame_in = 5000;
          return std::make_unique<FileWriterLz4>(Io(), o);
        },
-       DecodeLz4},
+       DecodeLz4Ex},
   };
 }
 
 class CompressWriterTest : public ::testing::TestWithParam<size_t> {
  protected:
-  void SetUp() override { path_ = "/tmp/ulog_compress_test_" + std::to_string(getpid()) + "_" + std::to_string(GetParam()); }
+  void SetUp() override {
+    path_ = "/tmp/ulog_compress_test_" + std::to_string(getpid()) + "_" + std::to_string(GetParam());
+  }
   void TearDown() override { std::remove(path_.c_str()); }
   std::string path_;
 };
@@ -187,7 +234,10 @@ TEST_P(CompressWriterTest, RoundTrip) {
     ASSERT_TRUE(w->Close().ok());
     const std::string compressed = ReadFile(path_);
     ASSERT_LT(compressed.size(), input.size());
-    ASSERT_EQ(c.decode(compressed), input);
+    const auto r = c.decode_ex(compressed);
+    ASSERT_FALSE(r.error);
+    ASSERT_TRUE(r.clean_eof);
+    ASSERT_EQ(r.out, input);
   }
 }
 
@@ -204,10 +254,20 @@ TEST(CompressWriter, FlushKeepsFileDecodable) {
     ASSERT_TRUE(w->Write(input.data(), half).ok());
     ASSERT_TRUE(w->Flush().ok());
     // Everything written before Flush() must be decodable while the file is still open
-    ASSERT_EQ(c.decode(ReadFile(path)), input.substr(0, half));
+    {
+      const auto r = c.decode_ex(ReadFile(path));
+      ASSERT_FALSE(r.error);
+      ASSERT_TRUE(r.clean_eof);
+      ASSERT_EQ(r.out, input.substr(0, half));
+    }
     ASSERT_TRUE(w->Write(input.data() + half, input.size() - half).ok());
     ASSERT_TRUE(w->Close().ok());
-    ASSERT_EQ(c.decode(ReadFile(path)), input);
+    {
+      const auto r = c.decode_ex(ReadFile(path));
+      ASSERT_FALSE(r.error);
+      ASSERT_TRUE(r.clean_eof);
+      ASSERT_EQ(r.out, input);
+    }
   }
   std::remove(path.c_str());
 }
@@ -236,7 +296,126 @@ TEST(CompressWriter, ReportsFullAndStaysUnderLimit) {
     ASSERT_TRUE(w->Close().ok());
     const std::string compressed = ReadFile(path);
     ASSERT_LE(compressed.size(), kLimit);
-    ASSERT_EQ(c.decode(compressed), input.substr(0, written));
+    const auto r = c.decode_ex(compressed);
+    ASSERT_FALSE(r.error);
+    ASSERT_TRUE(r.clean_eof);
+    ASSERT_EQ(r.out, input.substr(0, written));
+  }
+  std::remove(path.c_str());
+}
+
+TEST(CompressWriter, UnflushedSmallWriteKeepsDiskFrameCleanAndAppendable) {
+  const std::string input = MakeLog(40 * 1024);
+  const std::string part1 = input.substr(0, 20 * 1024);
+  const std::string unflushed = input.substr(20 * 1024, 3 * 1024);
+  const std::string part3 = input.substr(23 * 1024, 10 * 1024);
+  const std::string path = "/tmp/ulog_compress_unflushed_" + std::to_string(getpid());
+  const std::string path2 = path + "_append";
+
+  for (const auto& c : Cases()) {
+    SCOPED_TRACE(c.name);
+    {
+      auto w1 = c.make();
+      ASSERT_TRUE(w1->Open(path, true, FileWriterBase::kNoLimit).ok());
+      ASSERT_TRUE(w1->Write(part1.data(), part1.size()).ok());
+      ASSERT_TRUE(w1->Flush().ok());
+
+      // Write small amount that fits in staging/compressor output buffers without calling Flush()
+      ASSERT_TRUE(w1->Write(unflushed.data(), unflushed.size()).ok());
+
+      // Snapshot the file while w1 is still open and unflushed (simulates sudden kill before next Flush)
+      const std::string on_disk = ReadFile(path);
+      const auto r1 = c.decode_ex(on_disk);
+      ASSERT_FALSE(r1.error);
+      ASSERT_TRUE(r1.clean_eof);
+      ASSERT_EQ(r1.out, part1);
+
+      {
+        std::ofstream copy(path2, std::ios::binary | std::ios::trunc);
+        copy.write(on_disk.data(), static_cast<std::streamsize>(on_disk.size()));
+      }
+      ASSERT_TRUE(w1->Close().ok());
+    }
+
+    // Reopen snapshot with truncate=false (O_APPEND) and append new frame cleanly
+    auto w2 = c.make();
+    ASSERT_TRUE(w2->Open(path2, false, FileWriterBase::kNoLimit).ok());
+    ASSERT_TRUE(w2->Write(part3.data(), part3.size()).ok());
+    ASSERT_TRUE(w2->Close().ok());
+
+    const auto r2 = c.decode_ex(ReadFile(path2));
+    ASSERT_FALSE(r2.error);
+    ASSERT_TRUE(r2.clean_eof);
+    ASSERT_EQ(r2.out, part1 + part3);
+  }
+  std::remove(path.c_str());
+  std::remove(path2.c_str());
+}
+
+TEST(CompressWriter, TruncatedMidFrameRecoversValidPrefix) {
+  const std::string input = MakeLog(200 * 1024);
+  const std::string path = "/tmp/ulog_compress_trunc_" + std::to_string(getpid());
+  const std::vector<Case> targets = {
+      {"zstd_min", [] { return std::make_unique<FileWriterZstd>(Io(), FileWriterZstdOptions::Min()); }, DecodeZstdEx},
+      {"zstd_balanced", [] { return std::make_unique<FileWriterZstd>(Io(), FileWriterZstdOptions::Balanced()); },
+       DecodeZstdEx},
+      {"gzip_tiny", [] { return std::make_unique<FileWriterDeflate>(Io(), FileWriterDeflateOptions::Tiny()); },
+       DecodeGzipEx},
+      {"gzip_balanced", [] { return std::make_unique<FileWriterDeflate>(Io(), FileWriterDeflateOptions::Balanced()); },
+       DecodeGzipEx},
+      {"lz4_tiny", [] { return std::make_unique<FileWriterLz4>(Io(), FileWriterLz4Options::Tiny()); }, DecodeLz4Ex},
+      {"lz4_balanced", [] { return std::make_unique<FileWriterLz4>(Io(), FileWriterLz4Options::Balanced()); },
+       DecodeLz4Ex},
+  };
+
+  for (const auto& c : targets) {
+    SCOPED_TRACE(c.name);
+    auto w = c.make();
+    ASSERT_TRUE(w->Open(path, true, FileWriterBase::kNoLimit).ok());
+    ASSERT_TRUE(w->Write(input.data(), 50 * 1024).ok());
+    ASSERT_TRUE(w->Flush().ok());
+    const size_t after_flush_size = ReadFile(path).size();
+    ASSERT_GT(after_flush_size, 0u);
+
+    ASSERT_TRUE(w->Write(input.data() + 50 * 1024, input.size() - 50 * 1024).ok());
+    ASSERT_TRUE(w->Close().ok());
+
+    const std::string compressed = ReadFile(path);
+    ASSERT_GT(compressed.size(), after_flush_size + 50);
+
+    const std::vector<size_t> cuts = {
+        compressed.size() - 1,
+        compressed.size() - 15,
+        compressed.size() / 2,
+        after_flush_size + 5,
+    };
+    for (const size_t len : cuts) {
+      SCOPED_TRACE(len);
+      const auto r = c.decode_ex(compressed.substr(0, len));
+      ASSERT_EQ(r.out, input.substr(0, r.out.size()));
+      ASSERT_GE(r.out.size(), 50u * 1024);
+    }
+  }
+  std::remove(path.c_str());
+}
+
+TEST(CompressWriter, ZeroLengthWrite) {
+  const std::string input = MakeLog(8 * 1024);
+  const std::string path = "/tmp/ulog_compress_zero_" + std::to_string(getpid());
+  for (const auto& c : Cases()) {
+    SCOPED_TRACE(c.name);
+    auto w = c.make();
+    ASSERT_TRUE(w->Open(path, true, FileWriterBase::kNoLimit).ok());
+    ASSERT_TRUE(w->Write("", 0).ok());
+    ASSERT_TRUE(w->Write(input.data(), input.size()).ok());
+    ASSERT_TRUE(w->Write("", 0).ok());
+    ASSERT_TRUE(w->Flush().ok());
+    ASSERT_TRUE(w->Write("", 0).ok());
+    ASSERT_TRUE(w->Close().ok());
+    const auto r = c.decode_ex(ReadFile(path));
+    ASSERT_FALSE(r.error);
+    ASSERT_TRUE(r.clean_eof);
+    ASSERT_EQ(r.out, input);
   }
   std::remove(path.c_str());
 }
@@ -244,7 +423,7 @@ TEST(CompressWriter, ReportsFullAndStaysUnderLimit) {
 TEST(CompressWriter, MemoryUsage) {
   // LZ4 tiny preset must stay far below the other backends
   FileWriterLz4 lz4(Io(), FileWriterLz4Options::Tiny());
-  EXPECT_LT(lz4.MemoryUsage(), 24u * 1024);
+  ASSERT_LT(lz4.MemoryUsage(), 24u * 1024);
   FileWriterDeflate gz(Io(), FileWriterDeflateOptions::Tiny());
-  EXPECT_LT(gz.MemoryUsage(), 33u * 1024);
+  ASSERT_LT(gz.MemoryUsage(), 33u * 1024);
 }
