@@ -16,6 +16,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <zeroring/core/notifier.h>
 #include <zeroring/mpsc_ring.h>
 
 #include "ulog/error.h"
@@ -84,12 +85,15 @@ class SinkAsyncWrapper final : public SinkBase {
   SinkAsyncWrapper(size_t fifo_size, std::chrono::milliseconds max_flush_period, size_t notify_watermark_bytes,
                    std::unique_ptr<SinkBase>&& next_sink, Args&&... args)
       : umq_(detail::CreateRingWithCapacity<Queue>(fifo_size, notify_watermark_bytes)) {
+    // Attach blocking-wait hooks so the consumer parks instead of busy-polling when idle.
+    umq_->set_notify_hooks(notify_binding_.hooks());
     sinks_.emplace_back(std::move(next_sink));
     (sinks_.emplace_back(std::forward<Args>(args)), ...);
 
     auto async_thread_function = [max_flush_period, this] {
       auto last_flush_time = std::chrono::steady_clock::now();
       bool need_wait_flush = false;
+      uint64_t handled_flush_seq = 0u;
       typename Queue::Consumer reader(umq_);
 
       auto drain_batch = [&](auto& batch) {
@@ -108,7 +112,8 @@ class SinkAsyncWrapper final : public SinkBase {
       };
 
       auto wake_pred = [&]() noexcept {
-        return should_flush_.load(std::memory_order_acquire) || should_exit_.load(std::memory_order_acquire);
+        return flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq ||
+               should_exit_.load(std::memory_order_acquire);
       };
 
       while (!should_exit_.load(std::memory_order_acquire)) {
@@ -116,10 +121,10 @@ class SinkAsyncWrapper final : public SinkBase {
         uint64_t flushed_seq = 0u;
         bool wrote_any = false;
 
-        if (should_flush_.load(std::memory_order_acquire)) {
+        if (flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq) {
           flush_now = true;
           flushed_seq = flush_req_seq_.load(std::memory_order_acquire);
-          should_flush_.store(false, std::memory_order_release);
+          handled_flush_seq = flushed_seq;
           while (auto batch = reader.try_read()) {
             wrote_any |= drain_batch(batch);
           }
@@ -130,10 +135,10 @@ class SinkAsyncWrapper final : public SinkBase {
           if (auto batch = reader.pop_batch_for(wait_time, wake_pred)) {
             wrote_any |= drain_batch(batch);
           }
-          if (should_flush_.load(std::memory_order_acquire)) {
+          if (flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq) {
             flush_now = true;
             flushed_seq = flush_req_seq_.load(std::memory_order_acquire);
-            should_flush_.store(false, std::memory_order_release);
+            handled_flush_seq = flushed_seq;
             while (auto batch = reader.try_read()) {
               wrote_any |= drain_batch(batch);
             }
@@ -146,11 +151,16 @@ class SinkAsyncWrapper final : public SinkBase {
 
         const auto cur_time = std::chrono::steady_clock::now();
         if (flush_now || (need_wait_flush && cur_time - last_flush_time >= max_flush_period)) {
-          if (auto status = FlushAllSink(); !status) {
+          auto status = FlushAllSink();
+          if (!status) {
             ULOG_ERROR("Failed to flush file: %s", status.ToString().c_str());
           } else {
             last_flush_time = cur_time;
             need_wait_flush = false;
+          }
+          if (flush_now) {
+            std::lock_guard<std::mutex> lk(flush_mtx_);
+            last_flush_status_ = std::move(status);
           }
         }
 
@@ -193,14 +203,13 @@ class SinkAsyncWrapper final : public SinkBase {
 
   Status Flush() override {
     const uint64_t target = flush_req_seq_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-    should_flush_.store(true, std::memory_order_release);
     umq_->notify_consumers();
     (void)umq_->flush();
     std::unique_lock<std::mutex> lk(flush_mtx_);
     flush_cv_.wait(lk, [&] {
       return flush_done_seq_.load(std::memory_order_acquire) >= target || exited_.load(std::memory_order_acquire);
     });
-    return Status::OK();
+    return last_flush_status_;
   }
 
   typename Queue::Producer CreateProducer() const { return typename Queue::Producer(umq_); }
@@ -244,15 +253,17 @@ class SinkAsyncWrapper final : public SinkBase {
     return result;
   }
 
+  // Must outlive umq_ (declared first, destroyed last): the ring keeps a pointer to its hooks.
+  zeroring::RingNotifyBinding notify_binding_;
   std::shared_ptr<Queue> umq_;
   std::list<std::unique_ptr<SinkBase>> sinks_;
   std::unique_ptr<std::thread> async_thread_;
 
   std::atomic_bool should_exit_{false};
-  std::atomic_bool should_flush_{false};
   std::atomic<uint64_t> flush_req_seq_{0u};
   std::atomic<uint64_t> flush_done_seq_{0u};
   std::atomic_bool exited_{false};
+  Status last_flush_status_;  // guarded by flush_mtx_
   std::mutex flush_mtx_;
   std::condition_variable flush_cv_;
 };
