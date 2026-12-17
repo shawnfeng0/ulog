@@ -1,0 +1,174 @@
+// Regression tests for the fixes from the repo-wide review.
+#include <gtest/gtest.h>
+
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <zeroring/mpsc_ring.h>
+
+#include "ulog/file/file_writer_buffered_io.h"
+#include "ulog/file/file_writer_unbuffered_io.h"
+#include "ulog/file/sink_async_wrapper.h"
+#include "ulog/file/sink_rotating_file.h"
+#include "ulog/status.h"
+#include "ulog/ulog_c.h"
+
+namespace {
+
+std::string TempDir() {
+  char tmpl[] = "/tmp/ulog_reg_XXXXXX";
+  const char* d = mkdtemp(tmpl);
+  EXPECT_NE(d, nullptr);
+  return d ? d : "/tmp";
+}
+
+std::string ReadAll(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+TEST(StatusRegression, AssignOkOverErrorThenUse) {
+  ulog::Status s = ulog::Status::IOError("boom", "detail");
+  ASSERT_FALSE(s.ok());
+  s = ulog::Status::OK();
+  ASSERT_TRUE(s.ok());
+  ASSERT_EQ(s.ToString(), "OK");
+  ulog::Status copy = s;  // copy of a previously-errored object must not touch freed memory
+  s = ulog::Status::NotFound("x");
+  ASSERT_TRUE(s.IsNotFound());
+  s = copy;
+  ASSERT_TRUE(s.ok());
+}
+
+TEST(CoreRegression, FormatFlagMacrosAreParenthesized) {
+  // Without parentheses `x & ULOG_F_TIME` would parse as `(x & 1) << 2`.
+  ASSERT_EQ(4u & ULOG_F_TIME, 4u);
+  ASSERT_EQ(ULOG_F_COLOR | ULOG_F_TIME, 5u);
+}
+
+TEST(CoreRegression, InvalidLevelDoesNotCrash) {
+  struct ulog_s* logger = logger_create();
+  ASSERT_NE(logger, nullptr);
+  logger_log_with_header(logger, static_cast<enum ulog_level_e>(ULOG_LEVEL_NUMBER + 3), "f", "fn", 1, true, false, "x");
+  logger_destroy(&logger);
+}
+
+TEST(UnbufferedIoRegression, LimitFullAndCloseResetsFd) {
+  const std::string dir = TempDir();
+  const std::string path = dir + "/a.log";
+  ulog::file::FileWriterUnbufferedIo w;
+  ASSERT_TRUE(w.Open(path, true, 10).ok());
+  ASSERT_TRUE(w.Write("12345", 5).ok());
+  ASSERT_TRUE(w.Write("67890", 5).ok());
+  ASSERT_TRUE(w.Write("x", 1).IsFull());
+  ASSERT_EQ(w.TellP(), 10u);
+  ASSERT_TRUE(w.Close().ok());
+  ASSERT_FALSE(w.Close().ok());  // second close reports "not opened" rather than closing a stale fd
+  ASSERT_EQ(ReadAll(path), "1234567890");
+}
+
+TEST(BufferedIoRegression, AppendPreservesSizeAndBinary) {
+  const std::string path = TempDir() + "/b.log";
+  {
+    ulog::file::FileWriterBufferedIo w;
+    ASSERT_TRUE(w.Open(path, true, ulog::file::FileWriterBase::kNoLimit).ok());
+    ASSERT_TRUE(w.Write("a\0b", 3).ok());
+    ASSERT_TRUE(w.Close().ok());
+  }
+  ulog::file::FileWriterBufferedIo w;
+  ASSERT_TRUE(w.Open(path, false, 4).ok());
+  ASSERT_EQ(w.TellP(), 3u);
+  ASSERT_TRUE(w.Write("zz", 2).IsFull());
+  ASSERT_TRUE(w.Write("z", 1).ok());
+  ASSERT_TRUE(w.Close().ok());
+  ASSERT_EQ(ReadAll(path), std::string("a\0bz", 4));
+}
+
+TEST(RotatingFileRegression, OversizedRecordIsNotReportedAsFull) {
+  const std::string path = TempDir() + "/r.log";
+  ulog::file::SinkRotatingFile sink(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), path, 16, 3, false,
+                                    ulog::file::kRename, nullptr);
+  const std::string big(64, 'x');
+  const auto st = sink.SinkIt(big.data(), big.size());
+  ASSERT_FALSE(st.ok());
+  ASSERT_FALSE(st.IsFull());
+  // The sink stays usable for normal records.
+  ASSERT_TRUE(sink.SinkIt("hello", 5).ok());
+}
+
+TEST(RotatingFileRegression, HeaderNotDuplicatedOnAppend) {
+  const std::string path = TempDir() + "/h.log";
+  auto make = [&] {
+    return std::make_unique<ulog::file::SinkRotatingFile>(
+        std::make_unique<ulog::file::FileWriterUnbufferedIo>(), path, 1 << 20, 3, false, ulog::file::kRename,
+        [] { return std::vector<char>{'H', '\n'}; });
+  };
+  {
+    auto s = make();
+    ASSERT_TRUE(s->SinkIt("a\n", 2).ok());
+    ASSERT_TRUE(s->Flush().ok());
+  }
+  {
+    auto s = make();
+    ASSERT_TRUE(s->SinkIt("b\n", 2).ok());
+    ASSERT_TRUE(s->Flush().ok());
+  }
+  ASSERT_EQ(ReadAll(path), "H\na\nb\n");
+}
+
+class FailingFlushSink final : public ulog::file::SinkBase {
+ public:
+  ulog::Status SinkIt(const void*, size_t) override { return ulog::Status::OK(); }
+  ulog::Status SinkIt(const void*, size_t, std::chrono::milliseconds) override { return ulog::Status::OK(); }
+  ulog::Status Flush() override { return ulog::Status::IOError("flush failed"); }
+};
+
+TEST(AsyncRegression, FlushPropagatesDownstreamError) {
+  ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>> w(16 * 1024, std::chrono::milliseconds(50),
+                                                                std::make_unique<FailingFlushSink>());
+  ASSERT_TRUE(w.SinkIt("abc", 3).ok());
+  const auto st = w.Flush();
+  ASSERT_FALSE(st.ok());
+  ASSERT_TRUE(st.IsIOError());
+}
+
+class CountingSink final : public ulog::file::SinkBase {
+ public:
+  ulog::Status SinkIt(const void*, size_t len) override {
+    bytes += len;
+    return ulog::Status::OK();
+  }
+  ulog::Status SinkIt(const void* d, size_t l, std::chrono::milliseconds) override { return SinkIt(d, l); }
+  ulog::Status Flush() override { return ulog::Status::OK(); }
+  std::atomic<size_t> bytes{0};
+};
+
+TEST(AsyncRegression, ManyConcurrentFlushesNeverHang) {
+  auto sink = std::make_unique<CountingSink>();
+  auto* raw = sink.get();
+  ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>> w(64 * 1024, std::chrono::seconds(60), std::move(sink));
+  constexpr int kThreads = 4, kIters = 500;
+  std::vector<std::thread> ts;
+  for (int t = 0; t < kThreads; ++t) {
+    ts.emplace_back([&] {
+      for (int i = 0; i < kIters; ++i) {
+        ASSERT_TRUE(w.SinkIt("0123456789", 10, std::chrono::seconds(5)).ok());
+        ASSERT_TRUE(w.Flush().ok());
+      }
+    });
+  }
+  for (auto& t : ts) t.join();
+  ASSERT_TRUE(w.Flush().ok());
+  ASSERT_EQ(raw->bytes.load(), static_cast<size_t>(kThreads) * kIters * 10);
+}
+
+}  // namespace
