@@ -89,6 +89,8 @@ class FileWriterDeflate final : public FileWriterBase {
   }
 
   Status Write(const void* data, const size_t length) override {
+    // Zlib/LZ4 APIs take 32-bit sizes; reject absurdly large single writes instead of truncating.
+    if (length > (size_t{1} << 30)) return Status::InvalidArgument("write too large", std::to_string(length));
     if (file_->TellP() + deflateBound(&strm_, frame_in_ + length) + kSlack > config_file_limit_size_) {
       return Status::Full();
     }
