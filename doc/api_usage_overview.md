@@ -1,9 +1,9 @@
 # How to use ulog to print logs(API usage overview)
 
-Please refer to the examples in the [tests](tests) or [examples](examples) folder, there are examples of asynchronous
-log output written in C++ and asynchronous output to files in the [examples](examples) directory.
+Please refer to the examples in the [tests](../tests) or [examples](../examples) folder, there are examples of asynchronous
+log output written in C++ and asynchronous output to files in the [examples](../examples) directory.
 
-Detailed documentation is described in ulog.h
+Detailed declarations are described in `include/ulog/ulog_c.h` (C API), `include/ulog/ulog_fmt.h` (C++ `{fmt}` / `std::format` API), and `include/ulog/ulog.h` (unified entry point).
 
 ## 1 Initialization
 
@@ -71,12 +71,12 @@ LOGGER_FATAL("PI = %.3f", pi);
 LOGGER_RAW("PI = %.3f\r\n", pi);
 
 /* Output: ---------------------------------------------------------------
-[2020-02-05 18:48:55.111] 14890-14890 T/(ulog_test.cpp:47 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 D/(ulog_test.cpp:48 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 I/(ulog_test.cpp:49 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 W/(ulog_test.cpp:50 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 E/(ulog_test.cpp:51 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 F/(ulog_test.cpp:52 main) PI = 3.142
+[2020-02-05 18:48:55.111] 14890-14890 T (ulog_test.c:47 main) PI = 3.142
+[2020-02-05 18:48:55.111] 14890-14890 D (ulog_test.c:48 main) PI = 3.142
+[2020-02-05 18:48:55.111] 14890-14890 I (ulog_test.c:49 main) PI = 3.142
+[2020-02-05 18:48:55.111] 14890-14890 W (ulog_test.c:50 main) PI = 3.142
+[2020-02-05 18:48:55.111] 14890-14890 E (ulog_test.c:51 main) PI = 3.142
+[2020-02-05 18:48:55.111] 14890-14890 F (ulog_test.c:52 main) PI = 3.142
 */
 ```
 
@@ -86,7 +86,7 @@ Output various tokens, the function will automatically recognize the type of tok
 
 ```C
 /*
-  @param token Can be float, double, [unsigned / signed] char / short / int / long / long long and pointers of the above type
+  @param token Can be bool, float, double, [unsigned / signed] char / short / int / long / long long and pointers of the above type
  */
 #define LOGGER_LOCAL_TOKEN(logger, token) ...
 #define LOGGER_TOKEN(token) LOGGER_LOCAL_TOKEN(ULOG_GLOBAL, token)
@@ -112,14 +112,15 @@ LOGGER_TOKEN(pi * 50.f / 180.f);
 LOGGER_TOKEN(&pi);  // print address of pi
 
 time_t now = 1577232000; // 2019-12-25 00:00:00
-struct tm* lt = localtime(&now);
-LOGGER_MULTI_TOKEN(lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday);
+struct tm lt;
+localtime_r(&now, &lt);
+LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
 
 /* Output: ---------------------------------------------------------
-(float) pi => 3.140000
-(float) pi * 50.f / 180.f => 0.872222
+(double) pi => 3.140000
+(double) pi * 50.f / 180.f => 0.872222
 (void *) &pi => 7fff2f5568d8
-lt->tm_year + 1900 => 2019, lt->tm_mon + 1 => 12, lt->tm_mday => 25
+lt.tm_year + 1900 => 2019, lt.tm_mon + 1 => 12, lt.tm_mday => 25
 */
 ```
 
@@ -140,16 +141,14 @@ Display contents in hexadecimal and ascii. Same format as "hexdump -C filename"
 Example:
 
 ```C
-char str1[5] = "test";
-char str2[10] = "1234";
-LOGGER_HEX_DUMP(&str1, 20, 16);
+const char *str = "Ulog hex dump";
+LOGGER_HEX_DUMP(str, strlen(str), 8);
 
 /* Output: ---------------------------------------
-hex_dump(data:&str1, length:20, width:8) =>
-7fff2f556921  74 65 73 74  00 31 32 33  |test.123|
-7fff2f556929  34 00 00 00  00 00 00 30  |4......0|
-7fff2f556931  d3 a4 9b a7               |....|
-7fff2f556935
+hex_dump(data:str, length:13, width:8) =>
+00401000  55 6c 6f 67  20 68 65 78  |Ulog hex|
+00401008  20 64 75 6d  70           | dump|
+0040100d
 */
 ```
 
@@ -187,13 +186,13 @@ void logger_enable_output(struct ulog_s *logger, bool enable);
 ```
 
 ```C
-#define ULOG_F_COLOR 1 << 0       // Enable color output (default=on)
-#define ULOG_F_NUMBER 1 << 1      // Enable line number output (default=off)
-#define ULOG_F_TIME 1 << 2        // Enable time output (default=on)
-#define ULOG_F_PROCESS_ID 1 << 3  // Enable process id output (default=on)
-#define ULOG_F_LEVEL 1 << 4       // Enable log level output (default=on)
-#define ULOG_F_FILE_LINE 1 << 5   // Enable file line output (default=on)
-#define ULOG_F_FUNCTION 1 << 6    // Enable function name output (default=on)
+#define ULOG_F_COLOR (1u << 0)       // Enable color output (default=on)
+#define ULOG_F_NUMBER (1u << 1)      // Enable line number output (default=off)
+#define ULOG_F_TIME (1u << 2)        // Enable time output (default=on)
+#define ULOG_F_PROCESS_ID (1u << 3)  // Enable process id output (default=on)
+#define ULOG_F_LEVEL (1u << 4)       // Enable log level output (default=on)
+#define ULOG_F_FILE_LINE (1u << 5)   // Enable file line output (default=on)
+#define ULOG_F_FUNCTION (1u << 6)    // Enable function name output (default=on)
 
 /**
 * Enable log format, can use (ULOG_F_XXX | ULOG_F_XXX) combination
@@ -204,6 +203,11 @@ void logger_format_enable(struct ulog_s *logger, int32_t format);
 * Disable log format, can use (ULOG_F_XXX | ULOG_F_XXX) combination
 */
 void logger_format_disable(struct ulog_s *logger, int32_t format);
+
+/**
+* Check if the given log format bit(s) are enabled
+*/
+bool logger_check_format(struct ulog_s *logger, int32_t format);
 ```
 
 ```C
@@ -219,6 +223,12 @@ void logger_format_disable(struct ulog_s *logger, int32_t format);
 // ULOG_LEVEL_FATAL
 void logger_set_output_level(struct ulog_s *logger, enum ulog_level_e level);
 ```
+
+## 4 C++ API & File Sinks
+
+* **C++ `{fmt}` / `std::format` frontend** (`include/ulog/ulog_fmt.h`, CMake target `ulog::fmt`): provides free functions `ulog::trace` / `debug` / `info` / `warn` / `error` / `fatal` / `raw` and customizable `ulog::Logger` instances with C++20 `std::format` or `{fmt}` formatting.
+* **File writers** (`include/ulog/file/`): `FileWriterBufferedIo` (`std::ofstream`), `FileWriterUnbufferedIo` (POSIX `write`/`fsync`), and optional streaming compression backends `FileWriterZstd`, `FileWriterDeflate` (gzip), and `FileWriterLz4`.
+* **File sinks & async wrapper** (`include/ulog/file/`, CMake target `ulog::async`): `SinkLimitSizeFile` (single size-capped file), `SinkRotatingFile` (`kRename` or `kIncrement` rotation), and `SinkAsyncWrapper<Queue>` (multi-producer or SPSC non-blocking/timed async queue backed by `zeroring` with blocking notify hooks).
 
 ## Thread safety
 

@@ -20,7 +20,7 @@ namespace ulog::file {
  * `block_size` bytes may reference the last `history_size` bytes of the previous blocks. Small linked blocks give much
  * better ratios than independent small blocks while needing far less memory than the 64KB window of liblz4's frame API.
  *
- * Memory = LZ4 stream state (2^LZ4_MEMORY_USAGE, 16KB by default; build with -DLZ4_MEMORY_USAGE=10..12 for ~1..4KB)
+ * Memory = LZ4 stream state (2^LZ4_MEMORY_USAGE, 16KB by default; configure with -DULOG_LZ4_MEMORY_USAGE=10..12 / -DLZ4_MEMORY_USAGE=10..12 for ~1..4KB)
  *          + block_size (input) + out_buffer_size (output, >= frame overhead + compressBound(block_size)) + history_size.
  *
  * Measured on real logs (macOS syslog / Hadoop, heap peak, ratio = original/compressed, 300-600MB/s):

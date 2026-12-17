@@ -17,15 +17,15 @@ namespace ulog::file {
  * "let zstd choose" for that field, based on `level`.
  *
  * zstd's own level defaults are memory hungry (level 3 -> ~3.6MB: 2MB window, 512KB hash tables). For log text,
- * a small window with a *lazy* strategy (strategy=5 btlazy2, min_match=4) is much better than a bigger window
- * with a fast strategy at the same memory. Measured on the loghub Android logcat sample
- * (ZSTD_sizeof_CCtx + 4KB out buffer, ratio = original/compressed):
+ * a small window with a *lazy* strategy (strategy=5 btlazy2, min_match=4 for Min/Low, min_match=5 for Balanced) is
+ * much better than a bigger window with a fast strategy at the same memory. Measured on the loghub Android logcat
+ * sample (ZSTD_sizeof_CCtx + out buffer: 4KB Min/Low, 16KB Balanced, 32KB High; ratio = original/compressed):
  *
- *   preset     w/h/c      strategy  memory   ratio   (old defaults: dfast w16/h14/c14 = 600KB, 9.8; w13/h9/c11 = 95KB, 5.7)
- *   Min        11/9/8     btlazy2   ~47KB    5.2
- *   Low        13/11/10   btlazy2   ~97KB    7.7
- *   Balanced   14/11/11   btlazy2   ~160KB   9.6
- *   High       20/17/17   (L6)      ~2.5MB   14.6
+ *   preset     w/h/c      strategy  out    memory   ratio   (old defaults: dfast w16/h14/c14 = 600KB, 9.8; w13/h9/c11 = 95KB, 5.7)
+ *   Min        11/9/8     btlazy2   4KB    ~47KB    5.2
+ *   Low        13/11/10   btlazy2   4KB    ~97KB    7.7
+ *   Balanced   14/11/11   btlazy2   16KB   ~160KB   9.6
+ *   High       20/17/17   (L6)      32KB   ~2.5MB   14.6
  *
  * Memory is roughly 30KB fixed + ~6 * 2^window_log + tables (2^hash_log * 4 + 2^chain_log * 4 or * 8 for btlazy2).
  */

@@ -9,6 +9,29 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 [Unreleased]: https://github.com/ShawnFeng0/ulog/compare/v0.6.2...HEAD
 
+### Added
+
+* C++17 `{fmt}` / `std::format` logging frontend (`ulog::fmt` target, `include/ulog/ulog_fmt.h`)
+* Gzip (`FileWriterDeflate`) and linked-block LZ4 (`FileWriterLz4`) file writers, low-memory zstd presets, and `logroller` `--gzip-compress` / `--lz4-compress` / `--zstd-params` support
+* Decoupled CMake targets (`ulog::ulog` pure C11 core, `ulog::fmt`, `ulog::async`) with `ulogConfig.cmake` / `ulogTargets.cmake` install & export support
+* Expanded GTest regression suites (`ulog_fmt`, compression round-trips/limits/faults, rotation strategies, `SinkAsyncWrapper`, core C macros) and header self-containment checks
+
+### Changed
+
+* Replaced built-in lock-free queues with external `zeroring` (`v0.1.3`) and attached `zeroring::RingNotifyBinding` blocking wait hooks in `SinkAsyncWrapper`
+* Enforced strict C11 / C++17 standards (`CMAKE_C_EXTENSIONS OFF`, `CMAKE_CXX_EXTENSIONS OFF`) across library targets and self-contained headers
+* Aligned crash-boundary frame flushing across `FileWriterZstd`, `FileWriterDeflate`, and `FileWriterLz4`
+* Documented the logger configuration thread-safety contract and refreshed `README.md`, `doc/api_usage_overview.md`, `doc/zeroring_tuning_guide.md`, and `tools/logroller/README.md`
+
+### Fixed
+
+* `Status::operator=` dangling pointer use-after-free when assigning `OK` / `Full` / `Empty`
+* `SinkAsyncWrapper` `Flush()` lost-wakeup race and status propagation, `ShardedMpscRing` compilation, graceful shutdown drain, and flushing full sinks before removal
+* C/C++ core thread safety & bounds: `localtime_r`, uncached `getpid()`, `level` upper-bound check, `logger_vsnprintf` negative return handling, `ULOG_F_*` parentheses, and macro hygiene
+* `FileWriterUnbufferedIo` `EINTR` / short-write handling and `Close()` fd reset; `FileWriterBufferedIo` append `TellP()` with `std::ios::ate`
+* `SinkRotatingFile` oversized record handling and rotation error checks; adaptive frame limit & faulted/unopened guards in compression writers; atomic `.latest` and gap cleanup in rotation strategies
+* `logroller` graceful `SIGINT`/`SIGTERM` shutdown, `EINTR`/`EAGAIN`/`poll` error handling, strict CLI option validation, and `LOGGER_HEX_DUMP` out-of-bounds reads in examples/tests
+
 ## [0.6.2] - 2025-04-15
 
 [0.6.2]: https://github.com/ShawnFeng0/ulog/compare/v0.6.1...v0.6.2

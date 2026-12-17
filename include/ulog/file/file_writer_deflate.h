@@ -17,13 +17,15 @@ namespace ulog::file {
  * zlib's memory is roughly: 2 * 2^window_bits (window) + 2 * 2^(mem_level+7) (hash heads/prev, pending buffer)
  * + ~7KB of state. On Android logcat text, deflate gives a better ratio than zstd below ~150KB of memory.
  *
- * Measured on the loghub Android logcat sample (heap peak incl. 4KB out buffer, ratio = original/compressed):
+ * Measured on the loghub Android logcat sample (heap peak incl. out buffer: 1KB Tiny, 4KB Min/Low/Balanced, 16KB High;
+ * ratio = original/compressed):
  *
- *   preset     level/wbits/memLevel   memory   ratio
- *   Min        6/11/2                 ~20KB    5.0
- *   Low        6/13/2                 ~45KB    7.4
- *   Balanced   6/14/3                 ~80KB    9.4
- *   High       6/15/8                 ~272KB   10.9
+ *   preset     level/wbits/memLevel   out      memory   ratio
+ *   Tiny       9/12/4                 1KB      ~32KB    ~5.0-8.4
+ *   Min        6/11/2                 4KB      ~20KB    5.0
+ *   Low        6/13/2                 4KB      ~45KB    7.4
+ *   Balanced   6/14/3                 4KB      ~80KB    9.4
+ *   High       6/15/8                 16KB     ~272KB   10.9
  *
  * Speed (single thread, level 6): ~20-35MB/s on logcat, i.e. 2-4x slower than zstd btlazy2 at similar memory
  * and ~10x slower than zstd fast strategies; use level 1 (~60-150MB/s) if CPU matters more than ratio.

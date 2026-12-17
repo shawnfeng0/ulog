@@ -176,8 +176,8 @@ bool logger_check_format(struct ulog_s *logger, int32_t format);
  *  (float) pi => 3.140000
  *  (float) pi * 50.f / 180.f => 0.872222
  *  (void *) &pi => 7fff2f5568d8
- * @param token Can be float, double, [unsigned / signed] char / short / int /
- * long / long long and pointers of the above type
+ * @param token Can be bool, float, double, [unsigned / signed] char / short /
+ * int / long / long long and pointers of the above type
  */
 #define LOGGER_LOCAL_TOKEN(logger, token) ULOG_OUT_TOKEN(logger, token)
 #define LOGGER_TOKEN(token) LOGGER_LOCAL_TOKEN(ULOG_GLOBAL, token)

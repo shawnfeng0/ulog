@@ -24,8 +24,9 @@
 
 ## 2. 核心参数与取舍
 
-### 2.1 `fifo_size`（`capacity_bytes` / `capacity`）
+### 2.1 `fifo_size`（`capacity_bytes` / `capacity` / `shard_capacity`）
 
+- `SinkAsyncWrapper` 按队列类型把 `fifo_size` 映射为 `capacity_bytes`（`MpscRing`/`MpmcRing`）、按 `std::byte` 计数的 `capacity`（`SpscRing`），或每个分片的 `shard_capacity`（`ShardedMpscRing`）。
 - 底层会自动向上取整到 **2 的幂**（例如传 `100 KB` 实际分配 `128 KB`）。
 - **取舍**：
   - **过小**（如 `< 16 KB`）：磁盘 `fsync` 或系统抖动时队列迅速写满，生产者退化为阻塞等待（背压反压业务线程）。
@@ -99,7 +100,7 @@ auto sink_batched = std::make_unique<ulog::file::SinkAsyncWrapper<>>(
 
 | 宏 | 默认行为 | 说明与收益 |
 | --- | --- | --- |
-| `ZERORING_CACHELINE_SIZE` | `aarch64` 默认 `128`，`x86_64` 默认 `64`，单核 MCU 默认 `4` | 消除 `write_pos_` / `read_pos_` / notifier 伪共享。Apple Silicon / 部分 ARM64 服务器为 128 B 缓存行，实测从 64 B 改为 128 B 可让 4P1C 吞吐提升 **+50% 以上**；在 64 B 硬件上多隔 64 B 几乎无代价（每个 Ring 控制块仅多几百字节）。 |
+| `ZERORING_CACHELINE_SIZE` | `aarch64` 默认 `128`，`x86_64` 默认 `64`，单核 MCU 默认 `4` | 消除 `write_pos_` / `read_pos_` 伪共享。Apple Silicon / 部分 ARM64 服务器为 128 B 缓存行，实测从 64 B 改为 128 B 可让 4P1C 吞吐提升 **+50% 以上**；在 64 B 硬件上多隔 64 B 几乎无代价（每个 Ring 控制块仅多几百字节）。 |
 | `ZERORING_MIN_FRAME_ALIGN` | 64 位宿主机默认 `8`，32 位 / 单核 / Cortex-M 默认 `4` | 保证 64 位 `memcpy`/清零与 POD 视图天然 8 B 对齐，避免非对齐访问惩罚。 |
 | `ZERORING_ENABLE_TELEMETRY` | 默认 `0`（`core/config.h`）；运行时由 `CommonOptions::telemetry`（`TelemetryLevel::kOff/kBasic/kDetailed`）控制 | 需要队列统计时编译期设为 `1` 并在 Options 中开启；默认关闭即零开销。 |
 
@@ -112,7 +113,7 @@ auto sink_batched = std::make_unique<ulog::file::SinkAsyncWrapper<>>(
 
 ## 4. 实测性能基线参考
 
-测试环境：Linux ARM64 VM（Apple Silicon 宿主机，GCC `-O3 -DNDEBUG -std=c++20`），64 B / 63 B 消息，对比 `ulog` 原内置队列（`e731712`）与当前 `ulog + zeroring`：
+测试环境：Linux ARM64 VM（Apple Silicon 宿主机，GCC `-O3 -DNDEBUG -std=c++20`），64 B / 63 B 消息，对比 `ulog` 原内置队列（`e731712`）与当时引入的 `zeroring v0.1.1`（当前仓库已升级至 `v0.1.3`）：
 
 | 场景 | 旧内置队列 (`e731712`) | 当前 `ulog + zeroring` | 提升 |
 | --- | ---: | ---: | ---: |
