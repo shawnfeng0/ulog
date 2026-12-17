@@ -1,8 +1,7 @@
-#include <unistd.h>
-
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <thread>
 #include <vector>
 
 #include <zeroring/mpsc_ring.h>
@@ -15,31 +14,32 @@
 #include "ulog/ulog.h"
 
 static void OutputFunc() {
-  int i = 10;
-  LOGGER_TIME_CODE(while (i--) {
-    double pi = 3.14159265;
-    LOGGER_DEBUG("PI = %.3f", pi);
+  ulog::time_code("log_batch", []() {
+    for (int i = 0; i < 10; ++i) {
+      const double pi = 3.14159265;
+      ulog::debug("PI = {:.3f}", pi);
+      ulog::error("Error log test");
 
-    LOGGER_ERROR("Error log test");
+      ulog::token("pi", pi);
+      ulog::token("deg", 50.0 * pi / 180.0);
+      ulog::token("&pi", &pi);
 
-    // Output debugging expression
-    LOGGER_TOKEN(pi);
-    LOGGER_TOKEN(50 * pi / 180);
-    LOGGER_TOKEN(&pi);  // print address of pi
+      const char *text = "Ulog is a micro log library.";
+      ulog::token("text", text);
+      ulog::hex_dump(text, std::strlen(text), 16, "text");
 
-    const char *text = "Ulog is a micro log library.";
-    LOGGER_TOKEN(text);
+      const std::time_t now = 1577259816;
+      std::tm lt{};
+      ulog::platform::localtime_safe(now, &lt);
 
-    // Hex dump
-    LOGGER_HEX_DUMP(text, std::strlen(text), 16);
-
-    // Output multiple tokens to one line
-    time_t now = 1577259816;
-    struct tm lt{};
-    localtime_r(&now, &lt);
-
-    LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-    LOGGER_MULTI_TOKEN(lt.tm_wday, lt.tm_hour, lt.tm_min, lt.tm_sec);
+      ulog::tokens(ulog::nv("year", lt.tm_year + 1900),
+                   ulog::nv("mon", lt.tm_mon + 1),
+                   ulog::nv("mday", lt.tm_mday));
+      ulog::tokens(ulog::nv("wday", lt.tm_wday),
+                   ulog::nv("hour", lt.tm_hour),
+                   ulog::nv("min", lt.tm_min),
+                   ulog::nv("sec", lt.tm_sec));
+    }
   });
 }
 
@@ -58,16 +58,16 @@ int main() {
                                                                            std::move(rotating_file),
                                                                            std::move(limit_size_file));
 
-  // Initial logger
-  logger_format_enable(ULOG_GLOBAL, ULOG_F_NUMBER);
-  logger_set_user_data(ULOG_GLOBAL, &async_rotate);
-  logger_set_output_callback(ULOG_GLOBAL, [](void *user_data, const char *str) {
-    printf("%s", str);
-    auto &async = *static_cast<decltype(&async_rotate)>(user_data);
-    int len = strlen(str);
-    return async.SinkIt(str, len) ? len : 0;
-  });
-  logger_set_flush_callback(ULOG_GLOBAL, [](void *user_data) {
+  auto &logger = ulog::get_default_logger();
+  logger.enable_format(ulog::kFormatNumber);
+  logger.set_output_callback(
+      [](void *user_data, const void *data, size_t len) -> int {
+        std::fwrite(data, 1u, len, stdout);
+        auto &async = *static_cast<decltype(&async_rotate)>(user_data);
+        return async.SinkIt(data, len) ? static_cast<int>(len) : 0;
+      },
+      &async_rotate);
+  logger.set_flush_callback([](void *user_data) {
     auto &async = *static_cast<decltype(&async_rotate)>(user_data);
     const auto status = async.Flush();
     if (!status) {
@@ -75,7 +75,6 @@ int main() {
     }
   });
 
-  // Create some output thread
   std::vector<std::thread> threads;
   uint32_t num_threads = 10;
   while (num_threads--) threads.emplace_back(OutputFunc);

@@ -1,92 +1,64 @@
 #include "ulog/ulog.h"
 
-#include <stdio.h>
-#include <string.h>
-#include <time.h>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
 
-static int put_str(void *user_data, const char *str) {
-  (void)user_data;  // unused
-#if defined(WIN32) || defined(__unix__) || defined(__APPLE__)
-  return printf("%s", str);
+static int put_bytes(void *user_data, const void *data, size_t len) {
+  (void)user_data;
+#if defined(_WIN32) || defined(__unix__) || defined(__APPLE__)
+  return static_cast<int>(std::fwrite(data, 1u, len, stdout));
 #else
-  return 0;  // Need to implement a function to put string
+  (void)data;
+  (void)len;
+  return 0;
 #endif
 }
 
 int main() {
-  struct ulog_s *local_logger = logger_create();
-  // Initial logger
-  logger_set_output_callback(local_logger, put_str);
-  logger_set_output_callback(ULOG_GLOBAL, put_str);
+  ulog::Logger local_logger;
+  local_logger.set_output_callback(put_bytes);
+  ulog::get_default_logger().set_output_callback(put_bytes);
 
-  // Different log levels
-  double pi = 3.14159265;
+  const double pi = 3.14159265;
 
-  LOGGER_TRACE("PI = %.3f", pi);
-  LOGGER_LOCAL_TRACE(local_logger, "PI = %.3f", pi);
+  ulog::trace("PI = {:.3f}", pi);
+  local_logger.trace("PI = {:.3f}", pi);
 
-  LOGGER_DEBUG("PI = %.3f", pi);
-  LOGGER_LOCAL_DEBUG(local_logger, "PI = %.3f", pi);
+  ulog::debug("PI = {:.3f}", pi);
+  local_logger.debug("PI = {:.3f}", pi);
 
-  LOGGER_INFO("PI = %.3f", pi);
-  LOGGER_LOCAL_INFO(local_logger, "PI = %.3f", pi);
+  ulog::info("PI = {:.3f}", pi);
+  local_logger.info("PI = {:.3f}", pi);
 
-  LOGGER_WARN("PI = %.3f", pi);
-  LOGGER_WARN("PI = %.3f", pi);
-  LOGGER_ERROR("PI = %.3f", pi);
-  LOGGER_FATAL("PI = %.3f", pi);
-  LOGGER_RAW("PI = %.3f\r\n", pi);
+  ulog::warn("PI = {:.3f}", pi);
+  ulog::error("PI = {:.3f}", pi);
+  ulog::fatal("PI = {:.3f}", pi);
+  ulog::raw(ulog::level::info, "PI = {:.3f}\r\n", pi);
 
-  // Output debugging expression
-  LOGGER_TOKEN(pi);
-  LOGGER_TOKEN(50 * pi / 180);
-  LOGGER_TOKEN(&pi);  // print address of pi
-
-  LOGGER_TOKEN((char)10);
-  LOGGER_TOKEN((signed char)10);
-  LOGGER_TOKEN((unsigned char)10);
-  const char c_char = 10;
-  const signed char c_schar = 10;
-  const unsigned char c_uchar = 10;
-  LOGGER_TOKEN(c_char);
-  LOGGER_TOKEN(c_schar);
-  LOGGER_TOKEN(c_uchar);
-  LOGGER_TOKEN((char *)"test");
-  LOGGER_TOKEN((signed char *)"test");
-  LOGGER_TOKEN((unsigned char *)"test");
-
-  LOGGER_TOKEN((short)10);
-  LOGGER_TOKEN((signed short)10);
-  LOGGER_TOKEN((unsigned short)10);
-
-  LOGGER_TOKEN((int)10);
-  LOGGER_TOKEN((signed int)10);
-  LOGGER_TOKEN((unsigned int)10);
-
-  LOGGER_TOKEN((long)10);
-  LOGGER_TOKEN((signed long)10);
-  LOGGER_TOKEN((unsigned long)10);
+  ulog::token("pi", pi);
+  ulog::token("deg", 50.0 * pi / 180.0);
+  ulog::token("&pi", &pi);
 
   const char *text = "Ulog is a micro log library.";
-  LOGGER_TOKEN(text);
+  ulog::token("text", text);
+  ulog::hex_dump(text, std::strlen(text), 16, "text");
 
-  // Hex dump
-  LOGGER_HEX_DUMP(text, strlen(text), 16);
+  const std::time_t now = 1577259816;
+  std::tm lt{};
+  ulog::platform::localtime_safe(now, &lt);
+  ulog::tokens(ulog::nv("year", lt.tm_year + 1900),
+               ulog::nv("mon", lt.tm_mon + 1),
+               ulog::nv("mday", lt.tm_mday));
 
-  // Output multiple tokens to one line
-  time_t now = 1577259816;
-  struct tm lt{};
-  localtime_r(&now, &lt);
-  LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-  LOGGER_MULTI_TOKEN(lt.tm_wday, lt.tm_hour, lt.tm_min, lt.tm_sec);
+  ulog::time_code("busy_loop", []() {
+    uint32_t sum = 0u;
+    for (uint32_t i = 0u; i < 1000u * 1000u; ++i) {
+      sum += i;
+    }
+    volatile uint32_t sink = sum;
+    (void)sink;
+  });
 
-  // Output execution time of some statements
-  LOGGER_TIME_CODE(
-
-      uint32_t n = 1000 * 1000; while (n--);
-
-  );
-
-  logger_destroy(&local_logger);
   return 0;
 }

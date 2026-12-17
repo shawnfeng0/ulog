@@ -24,6 +24,7 @@
 #include "ulog/platform.h"
 #include "ulog/result.h"
 #include "ulog/status.h"
+#include "ulog/ulog.h"
 #include "ulog/ulog_c.h"
 
 namespace {
@@ -61,7 +62,7 @@ TEST(CoreRegression, FormatFlagMacrosAreParenthesized) {
 TEST(CoreRegression, InvalidLevelDoesNotCrash) {
   struct ulog_s* logger = logger_create();
   ASSERT_NE(logger, nullptr);
-  logger_log_with_header(logger, static_cast<enum ulog_level_e>(ULOG_LEVEL_NUMBER + 3), "f", "fn", 1, true, false, "x");
+  logger_log(logger, static_cast<enum ulog_level_e>(ULOG_LEVEL_NUMBER + 3), "f", 1, "fn", "x");
   logger_destroy(&logger);
 }
 
@@ -174,55 +175,54 @@ TEST(AsyncRegression, ManyConcurrentFlushesNeverHang) {
   ASSERT_EQ(raw->bytes.load(), static_cast<size_t>(kThreads) * kIters * 10);
 }
 
-int CaptureCString(void* ud, const char* s) {
+int CaptureBytes(void* ud, const void* data, size_t len) {
   auto* out = static_cast<std::string*>(ud);
-  *out += s;
-  return static_cast<int>(strlen(s));
+  out->append(static_cast<const char*>(data), len);
+  return static_cast<int>(len);
 }
 
-int TrapGlobalOutput(void* ud, const char* s) {
+int TrapGlobalOutput(void* ud, const void*, size_t len) {
   *static_cast<bool*>(ud) = true;
-  return static_cast<int>(strlen(s));
+  return static_cast<int>(len);
 }
 
 TEST(CoreRegression, LocalTimeCodeUsesLocalLogger) {
-  struct ulog_s* local = logger_create();
-  ASSERT_NE(local, nullptr);
+  ulog::Logger local;
   std::string out;
-  logger_set_user_data(local, &out);
-  logger_set_output_callback(local, CaptureCString);
-  logger_format_disable(local, ULOG_F_COLOR);
+  local.set_output_callback(CaptureBytes, &out);
+  local.disable_format(ulog::kFormatColor);
 
+  auto& def = ulog::get_default_logger();
   bool global_called = false;
-  logger_set_user_data(ULOG_GLOBAL, &global_called);
-  logger_set_output_callback(ULOG_GLOBAL, TrapGlobalOutput);
+  def.set_output_callback(TrapGlobalOutput, &global_called);
 
-  LOGGER_LOCAL_TIME_CODE(local, volatile int x = 0; (void)x;);
+  (void)local.time_code("work", []() {
+    volatile int x = 0;
+    (void)x;
+  });
 
-  logger_set_output_callback(ULOG_GLOBAL, nullptr);
-  logger_set_user_data(ULOG_GLOBAL, nullptr);
-  logger_destroy(&local);
+  def.set_output_callback(ulog::TextBackend::default_output, nullptr);
 
   ASSERT_FALSE(global_called);
   ASSERT_NE(out.find("time {"), std::string::npos);
 }
 
 TEST(CoreRegression, MultiTokenUpTo16) {
-  struct ulog_s* local = logger_create();
-  ASSERT_NE(local, nullptr);
+  ulog::Logger local;
   std::string out;
-  logger_set_user_data(local, &out);
-  logger_set_output_callback(local, CaptureCString);
-  logger_format_disable(local, ULOG_F_COLOR);
+  local.set_output_callback(CaptureBytes, &out);
+  local.disable_format(ulog::kFormatColor);
 
   int t1 = 1, t2 = 2, t3 = 3, t4 = 4, t5 = 5, t6 = 6, t7 = 7, t8 = 8;
   int t9 = 9, t10 = 10, t11 = 11, t12 = 12, t13 = 13, t14 = 14, t15 = 15, t16 = 16;
-  LOGGER_LOCAL_MULTI_TOKEN(local, t1);
+  ulog::tokens(local, ulog::nv("t1", t1));
   ASSERT_NE(out.find("t1 => 1"), std::string::npos);
   out.clear();
 
-  LOGGER_LOCAL_MULTI_TOKEN(local, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16);
-  logger_destroy(&local);
+  ulog::tokens(local, ulog::nv("t1", t1), ulog::nv("t2", t2), ulog::nv("t3", t3), ulog::nv("t4", t4),
+               ulog::nv("t5", t5), ulog::nv("t6", t6), ulog::nv("t7", t7), ulog::nv("t8", t8),
+               ulog::nv("t9", t9), ulog::nv("t10", t10), ulog::nv("t11", t11), ulog::nv("t12", t12),
+               ulog::nv("t13", t13), ulog::nv("t14", t14), ulog::nv("t15", t15), ulog::nv("t16", t16));
 
   ASSERT_NE(out.find("t1 => 1"), std::string::npos);
   ASSERT_NE(out.find("t16 => 16"), std::string::npos);
@@ -354,8 +354,8 @@ TEST(RotationRegression, RenameAndIncrementalCleanupAndCorruptLatest) {
 }
 
 TEST(CoreMacroRegression, HexDumpWidthOneAndFilename) {
-  ASSERT_EQ(std::string(ulog_get_filename("a/b\\c.c")), "c.c");
-  ASSERT_EQ(std::string(ulog_get_filename("a\\b/c.c")), "c.c");
+  ASSERT_EQ(std::string(ulog::detail::basename("a/b\\c.c")), "c.c");
+  ASSERT_EQ(std::string(ulog::detail::basename("a\\b/c.c")), "c.c");
 
   struct Capture {
     std::string out;
@@ -363,11 +363,10 @@ TEST(CoreMacroRegression, HexDumpWidthOneAndFilename) {
   struct ulog_s *logger = logger_create();
   ASSERT_NE(logger, nullptr);
   logger_set_user_data(logger, &cap);
-  logger_set_output_callback(logger, [](void *ud, const char *s) -> int {
+  logger_set_output_callback(logger, [](void *ud, const void *d, size_t len) -> int {
     auto *c = static_cast<Capture *>(ud);
-    const size_t before = c->out.size();
-    c->out += s;
-    return static_cast<int>(c->out.size() - before);
+    c->out.append(static_cast<const char *>(d), len);
+    return static_cast<int>(len);
   });
   logger_format_disable(logger, ULOG_F_COLOR | ULOG_F_NUMBER | ULOG_F_TIME |
                                 ULOG_F_PROCESS_ID | ULOG_F_LEVEL |

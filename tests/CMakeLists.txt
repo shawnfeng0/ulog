@@ -1,16 +1,16 @@
 # ulog build test
 add_executable(ulog_test ulog_test.c)
-target_link_libraries(ulog_test PRIVATE ulog)
+target_link_libraries(ulog_test PRIVATE ulog::c)
 ulog_set_warnings(ulog_test)
 add_test(test_c_compile ulog_test)
 
 add_executable(ulog_test_cpp ulog_test.cc)
-target_link_libraries(ulog_test_cpp PRIVATE ulog)
+target_link_libraries(ulog_test_cpp PRIVATE ulog::ulog)
 ulog_set_warnings(ulog_test_cpp)
 add_test(test_cpp_compile ulog_test_cpp)
 
 add_executable(ulog_unit_test file_test.cc compress_writer_test.cc sink_async_wrapper_test.cc ulog_fmt_test.cc regression_test.cc)
-target_link_libraries(ulog_unit_test PRIVATE GTest::gtest_main ulog::async ulog::fmt ulog::zstd ZLIB::ZLIB lz4::lz4)
+target_link_libraries(ulog_unit_test PRIVATE GTest::gtest_main ulog::async ulog::ulog ulog::c ulog::zstd ZLIB::ZLIB lz4::lz4)
 ulog_set_warnings(ulog_unit_test)
 add_test(ulog_unit_test ulog_unit_test)
 
@@ -29,7 +29,7 @@ function(ulog_add_header_check name ext libs)
     ulog_set_warnings(${name})
 endfunction()
 
-ulog_add_header_check(ulog_c_headers_check c ulog ulog/ulog.h ulog/ulog_c.h ulog/ulog_private.h)
+ulog_add_header_check(ulog_c_headers_check c ulog::c ulog/ulog.h ulog/ulog_c.h)
 file(GLOB_RECURSE _ulog_cxx_hdrs RELATIVE "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/include/ulog/*.h")
 list(SORT _ulog_cxx_hdrs)
-ulog_add_header_check(ulog_cxx_headers_check cc "ulog::async;ulog::fmt;ulog::zstd;ZLIB::ZLIB;lz4::lz4" ${_ulog_cxx_hdrs})
+ulog_add_header_check(ulog_cxx_headers_check cc "ulog::async;ulog::ulog;ulog::c;ulog::zstd;ZLIB::ZLIB;lz4::lz4" ${_ulog_cxx_hdrs})
