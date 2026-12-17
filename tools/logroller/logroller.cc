@@ -9,6 +9,10 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <stdexcept>
+#include <cctype>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -27,50 +31,87 @@
 
 static volatile sig_atomic_t g_stop = 0;
 
-static auto to_bytes(const std::string &size_str) {
+static bool HasSuffix(const std::string &s, const std::string &suffix) {
+  return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static unsigned long long ParseNumber(const std::string &str, size_t *used, const char *what) {
+  if (str.empty() || !std::isdigit(static_cast<unsigned char>(str[0]))) {
+    throw std::invalid_argument(std::string("invalid ") + what + ": '" + str + "'");
+  }
+  return std::stoull(str, used);  // throws std::out_of_range on overflow
+}
+
+static unsigned long long to_bytes(const std::string &size_str) {
   size_t i = 0;
-  const auto size = std::stoull(size_str, &i);
+  const auto size = ParseNumber(size_str, &i, "size");
 
   std::string unit = size_str.substr(i);
   std::transform(unit.begin(), unit.end(), unit.begin(), ::tolower);
 
-  if (unit == "k" || unit == "kb" || unit == "kib") return size << 10;
-  if (unit == "m" || unit == "mb" || unit == "mib") return size << 20;
-  if (unit == "g" || unit == "gb" || unit == "gib") return size << 30;
+  int shift = 0;
+  if (unit.empty() || unit == "b") shift = 0;
+  else if (unit == "k" || unit == "kb" || unit == "kib") shift = 10;
+  else if (unit == "m" || unit == "mb" || unit == "mib") shift = 20;
+  else if (unit == "g" || unit == "gb" || unit == "gib") shift = 30;
+  else throw std::invalid_argument("unknown size unit in '" + size_str + "'");
 
-  return size;
+  if (shift > 0 && size > (std::numeric_limits<unsigned long long>::max() >> shift)) {
+    throw std::out_of_range("size too large: '" + size_str + "'");
+  }
+  return size << shift;
 }
 
 static std::chrono::milliseconds to_chrono_time(const std::string &time_str) {
   size_t i = 0;
-  const auto size = std::stoull(time_str, &i);
+  const auto size = ParseNumber(time_str, &i, "time");
 
   std::string unit = time_str.substr(i);
   std::transform(unit.begin(), unit.end(), unit.begin(), ::tolower);
 
-  if (unit == "ms") return std::chrono::milliseconds{size};
-  if (unit == "s" || unit == "sec") return std::chrono::seconds{size};
-  if (unit == "min") return std::chrono::minutes{size};
-  if (unit == "hour") return std::chrono::hours{size};
+  constexpr auto kMax = static_cast<unsigned long long>(std::numeric_limits<int32_t>::max());
+  if (size > kMax) throw std::out_of_range("time too large: '" + time_str + "'");
+  const auto n = static_cast<long long>(size);
 
-  return std::chrono::seconds{size};
+  if (unit == "ms") return std::chrono::milliseconds{n};
+  if (unit.empty() || unit == "s" || unit == "sec") return std::chrono::seconds{n};
+  if (unit == "min") return std::chrono::minutes{n};
+  if (unit == "hour") return std::chrono::hours{n};
+  throw std::invalid_argument("unknown time unit in '" + time_str + "'");
 }
 
-static std::map<std::string, std::string> ParseParametersMap(const std::string &input) {
+static std::map<std::string, std::string> ParseParametersMapImpl(const std::string &input) {
   std::map<std::string, std::string> params;
   std::string item;
   std::stringstream ss(input);
 
   while (std::getline(ss, item, ',')) {
     const std::size_t pos = item.find('=');
-    if (pos != std::string::npos) {
-      const std::string key = item.substr(0, pos);
-      const std::string value = item.substr(pos + 1);
-      params[key] = value;
+    if (pos == std::string::npos || pos == 0) {
+      throw std::invalid_argument("malformed parameter '" + item + "' (expected key=value)");
     }
+    params[item.substr(0, pos)] = item.substr(pos + 1);
   }
 
   return params;
+}
+
+static std::map<std::string, std::string> ParseParametersMap(const std::string &input,
+                                                             std::initializer_list<const char *> allowed_keys) {
+  auto params = ParseParametersMapImpl(input);
+  for (const auto &kv : params) {
+    if (std::none_of(allowed_keys.begin(), allowed_keys.end(), [&](const char *k) { return kv.first == k; })) {
+      throw std::invalid_argument("unknown parameter key '" + kv.first + "'");
+    }
+  }
+  return params;
+}
+
+static int ParseInt(const std::string &v, const char *key) {
+  size_t used = 0;
+  const int r = std::stoi(v, &used);
+  if (used != v.size()) throw std::invalid_argument(std::string("invalid integer for ") + key + ": '" + v + "'");
+  return r;
 }
 
 // Ref: android logcat
@@ -90,10 +131,19 @@ static void SetupSchedulingPolicy() {
   }
 }
 
-int main(const int argc, char *argv[]) {
+static int RunMain(const int argc, char *argv[]) {
   gengetopt_args_info args_info{};
 
   if (cmdline_parser(argc, argv, &args_info) != 0) exit(1);
+
+  if (args_info.zstd_compress_flag + args_info.gzip_compress_flag + args_info.lz4_compress_flag > 1) {
+    fprintf(stderr, "logroller: only one of --zstd-compress/--gzip-compress/--lz4-compress may be given\n");
+    return 1;
+  }
+  if (args_info.max_files_arg < 1) {
+    fprintf(stderr, "logroller: --max-files must be >= 1\n");
+    return 1;
+  }
 
   SetupSchedulingPolicy();
 
@@ -110,12 +160,12 @@ int main(const int argc, char *argv[]) {
     // Append .zst extension if not present
     std::string basename, ext;
     std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
-    if (ext.find(".zst") == std::string::npos) filename += ".zst";
+    if (!HasSuffix(filename, ".zst")) filename += ".zst";
 
     // Parse zstd parameters: start from a preset, then override individual keys
     ulog::file::FileWriterZstd::Options opt;
     std::map<std::string, std::string> result;
-    if (args_info.zstd_params_given) result = ParseParametersMap(args_info.zstd_params_arg);
+    if (args_info.zstd_params_given) result = ParseParametersMap(args_info.zstd_params_arg, {"preset", "level", "window-log", "chain-log", "hash-log", "search-log", "min-match", "target-length", "strategy", "frame-size"});
     if (const auto it = result.find("preset"); it != result.end()) {
       if (it->second == "min") opt = ulog::file::FileWriterZstd::Options::Min();
       else if (it->second == "low") opt = ulog::file::FileWriterZstd::Options::Low();
@@ -126,7 +176,7 @@ int main(const int argc, char *argv[]) {
       }
     }
     auto set_int = [&](const char *key, int &dst) {
-      if (const auto it = result.find(key); it != result.end()) dst = std::stoi(it->second);
+      if (const auto it = result.find(key); it != result.end()) dst = ParseInt(it->second, key);
     };
     set_int("level", opt.level);
     set_int("window-log", opt.window_log);
@@ -144,11 +194,11 @@ int main(const int argc, char *argv[]) {
   } else if (args_info.gzip_compress_flag) {
     std::string basename, ext;
     std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
-    if (ext.find(".gz") == std::string::npos) filename += ".gz";
+    if (!HasSuffix(filename, ".gz")) filename += ".gz";
 
     ulog::file::FileWriterDeflate::Options opt;
     std::map<std::string, std::string> result;
-    if (args_info.gzip_params_given) result = ParseParametersMap(args_info.gzip_params_arg);
+    if (args_info.gzip_params_given) result = ParseParametersMap(args_info.gzip_params_arg, {"preset", "level", "window-bits", "mem-level", "strategy", "frame-size"});
     if (const auto it = result.find("preset"); it != result.end()) {
       if (it->second == "tiny") opt = ulog::file::FileWriterDeflate::Options::Tiny();
       else if (it->second == "min") opt = ulog::file::FileWriterDeflate::Options::Min();
@@ -160,7 +210,7 @@ int main(const int argc, char *argv[]) {
       }
     }
     auto set_int = [&](const char *key, int &dst) {
-      if (const auto it = result.find(key); it != result.end()) dst = std::stoi(it->second);
+      if (const auto it = result.find(key); it != result.end()) dst = ParseInt(it->second, key);
     };
     set_int("level", opt.level);
     set_int("window-bits", opt.window_bits);
@@ -173,11 +223,11 @@ int main(const int argc, char *argv[]) {
   } else if (args_info.lz4_compress_flag) {
     std::string basename, ext;
     std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
-    if (ext.find(".lz4") == std::string::npos) filename += ".lz4";
+    if (!HasSuffix(filename, ".lz4")) filename += ".lz4";
 
     ulog::file::FileWriterLz4::Options opt;
     std::map<std::string, std::string> result;
-    if (args_info.lz4_params_given) result = ParseParametersMap(args_info.lz4_params_arg);
+    if (args_info.lz4_params_given) result = ParseParametersMap(args_info.lz4_params_arg, {"preset", "block-size", "history-size", "acceleration", "frame-size"});
     if (const auto it = result.find("preset"); it != result.end()) {
       if (it->second == "tiny") opt = ulog::file::FileWriterLz4::Options::Tiny();
       else if (it->second == "low") opt = ulog::file::FileWriterLz4::Options::Low();
@@ -189,7 +239,7 @@ int main(const int argc, char *argv[]) {
     }
     if (const auto it = result.find("block-size"); it != result.end()) opt.block_size = to_bytes(it->second);
     if (const auto it = result.find("history-size"); it != result.end()) opt.history_size = to_bytes(it->second);
-    if (const auto it = result.find("acceleration"); it != result.end()) opt.acceleration = std::stoi(it->second);
+    if (const auto it = result.find("acceleration"); it != result.end()) opt.acceleration = ParseInt(it->second, "acceleration");
     if (const auto it = result.find("frame-size"); it != result.end()) opt.max_frame_in = to_bytes(it->second);
     file_writer = std::make_unique<ulog::file::FileWriterLz4>(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), opt);
 
@@ -261,4 +311,13 @@ int main(const int argc, char *argv[]) {
     res.commit(static_cast<size_t>(real_size));
   }
   return 0;
+}
+
+int main(const int argc, char *argv[]) {
+  try {
+    return RunMain(argc, argv);
+  } catch (const std::exception &e) {
+    fprintf(stderr, "logroller: %s\n", e.what());
+    return 1;
+  }
 }
