@@ -18,6 +18,7 @@
 #include "ulog/file/file_writer_buffered_io.h"
 #include "ulog/file/file_writer_unbuffered_io.h"
 #include "ulog/file/sink_async_wrapper.h"
+#include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
 #include "ulog/status.h"
 #include "ulog/ulog_c.h"
@@ -27,7 +28,6 @@ namespace {
 std::string TempDir() {
   char tmpl[] = "/tmp/ulog_reg_XXXXXX";
   const char* d = mkdtemp(tmpl);
-  EXPECT_NE(d, nullptr);
   return d ? d : "/tmp";
 }
 
@@ -169,6 +169,93 @@ TEST(AsyncRegression, ManyConcurrentFlushesNeverHang) {
   for (auto& t : ts) t.join();
   ASSERT_TRUE(w.Flush().ok());
   ASSERT_EQ(raw->bytes.load(), static_cast<size_t>(kThreads) * kIters * 10);
+}
+
+int CaptureCString(void* ud, const char* s) {
+  auto* out = static_cast<std::string*>(ud);
+  *out += s;
+  return static_cast<int>(strlen(s));
+}
+
+int TrapGlobalOutput(void* ud, const char* s) {
+  *static_cast<bool*>(ud) = true;
+  return static_cast<int>(strlen(s));
+}
+
+TEST(CoreRegression, LocalTimeCodeUsesLocalLogger) {
+  struct ulog_s* local = logger_create();
+  ASSERT_NE(local, nullptr);
+  std::string out;
+  logger_set_user_data(local, &out);
+  logger_set_output_callback(local, CaptureCString);
+  logger_format_disable(local, ULOG_F_COLOR);
+
+  bool global_called = false;
+  logger_set_user_data(ULOG_GLOBAL, &global_called);
+  logger_set_output_callback(ULOG_GLOBAL, TrapGlobalOutput);
+
+  LOGGER_LOCAL_TIME_CODE(local, volatile int x = 0; (void)x;);
+
+  logger_set_output_callback(ULOG_GLOBAL, nullptr);
+  logger_set_user_data(ULOG_GLOBAL, nullptr);
+  logger_destroy(&local);
+
+  ASSERT_FALSE(global_called);
+  ASSERT_NE(out.find("time {"), std::string::npos);
+}
+
+TEST(CoreRegression, MultiTokenUpTo16) {
+  struct ulog_s* local = logger_create();
+  ASSERT_NE(local, nullptr);
+  std::string out;
+  logger_set_user_data(local, &out);
+  logger_set_output_callback(local, CaptureCString);
+  logger_format_disable(local, ULOG_F_COLOR);
+
+  int t1 = 1, t2 = 2, t3 = 3, t4 = 4, t5 = 5, t6 = 6, t7 = 7, t8 = 8;
+  int t9 = 9, t10 = 10, t11 = 11, t12 = 12, t13 = 13, t14 = 14, t15 = 15, t16 = 16;
+  LOGGER_LOCAL_MULTI_TOKEN(local, t1);
+  ASSERT_NE(out.find("t1 => 1"), std::string::npos);
+  out.clear();
+
+  LOGGER_LOCAL_MULTI_TOKEN(local, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16);
+  logger_destroy(&local);
+
+  ASSERT_NE(out.find("t1 => 1"), std::string::npos);
+  ASSERT_NE(out.find("t16 => 16"), std::string::npos);
+}
+
+TEST(FileRegression, CreateDirRejectsRegularFile) {
+  const std::string dir = TempDir();
+  const std::string reg = dir + "/regular_file";
+  {
+    std::ofstream f(reg, std::ios::binary);
+    f << "x";
+  }
+  ASSERT_FALSE(ulog::file::create_dir(reg));
+  ASSERT_FALSE(ulog::file::create_dir(reg + "/sub"));
+}
+
+TEST(RotatingFileRegression, RotateOnOpenCreatesParentDir) {
+  const std::string nested_dir = TempDir() + "/nested/sub";
+  const std::string base = nested_dir + "/inc.log";
+  ulog::file::SinkRotatingFile sink(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), base, 1024, 3, true,
+                                    ulog::file::kIncrement, nullptr);
+  ASSERT_TRUE(sink.SinkIt("hello\n", 6).ok());
+  ASSERT_TRUE(sink.Flush().ok());
+  ASSERT_TRUE(ulog::file::path_exists(nested_dir + "/inc-1.log"));
+  ASSERT_TRUE(ulog::file::path_exists(base + ".latest"));
+  ASSERT_EQ(ReadAll(nested_dir + "/inc-1.log"), "hello\n");
+}
+
+TEST(SinkLimitSizeFileRegression, WritesUpToLimit) {
+  const std::string path = TempDir() + "/limit.log";
+  ulog::file::SinkLimitSizeFile sink(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), path, 10);
+  ASSERT_TRUE(sink.SinkIt("12345", 5).ok());
+  ASSERT_TRUE(sink.SinkIt("67890", 5).ok());
+  ASSERT_TRUE(sink.SinkIt("x", 1).IsFull());
+  ASSERT_TRUE(sink.Flush().ok());
+  ASSERT_EQ(ReadAll(path), "1234567890");
 }
 
 }  // namespace

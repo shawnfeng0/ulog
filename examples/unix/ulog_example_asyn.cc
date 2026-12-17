@@ -7,13 +7,16 @@
 #include <thread>
 #include <vector>
 
+#include <zeroring/core/notifier.h>
 #include <zeroring/mpsc_ring.h>
 
 #include "ulog/ulog.h"
 
 int main() {
+  zeroring::RingNotifyBinding notify_binding;
   zeroring::MpscOptions opt{};
   opt.capacity_bytes = 32768u;
+  opt.notify_hooks = notify_binding.hooks();
   opt.telemetry = zeroring::TelemetryLevel::kDetailed;
   auto ring = zeroring::MpscRing<std::byte>::Create(opt);
 
@@ -32,11 +35,13 @@ int main() {
 
   std::thread consumer_thread([ring]() {
     zeroring::MpscRing<std::byte>::Consumer cons(ring);
-    while (auto batch = cons.read_for(std::chrono::milliseconds(100))) {
-      while (const auto chunk = batch.next()) {
-        std::fwrite(chunk.data, 1u, chunk.size, stdout);
+    while (!ring->is_closed()) {
+      if (auto batch = cons.read_for(std::chrono::milliseconds(100))) {
+        while (const auto chunk = batch.next()) {
+          std::fwrite(chunk.data, 1u, chunk.size, stdout);
+        }
+        batch.release();
       }
-      batch.release();
     }
     // Drain any remaining messages after close().
     while (auto batch = cons.try_read()) {
@@ -67,11 +72,12 @@ int main() {
       LOGGER_TOKEN(text);
 
       // Hex dump
-      LOGGER_HEX_DUMP(text, 45, 16);
+      LOGGER_HEX_DUMP(text, std::strlen(text), 16);
 
       // Output multiple tokens to one line
       time_t now = 1577259816;
-      struct tm lt = *localtime(&now);
+      struct tm lt{};
+      localtime_r(&now, &lt);
 
       LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
       LOGGER_MULTI_TOKEN(lt.tm_wday, lt.tm_hour, lt.tm_min, lt.tm_sec);

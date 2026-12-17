@@ -35,12 +35,12 @@ TEST(UlogFmt, AllLevels) {
   logger.error("error {}", 5);
   logger.fatal("fatal {}", 6);
 
-  EXPECT_NE(cap.str().find("trace 1"), std::string::npos);
-  EXPECT_NE(cap.str().find("debug 2"), std::string::npos);
-  EXPECT_NE(cap.str().find("info 3"), std::string::npos);
-  EXPECT_NE(cap.str().find("warn 4"), std::string::npos);
-  EXPECT_NE(cap.str().find("error 5"), std::string::npos);
-  EXPECT_NE(cap.str().find("fatal 6"), std::string::npos);
+  ASSERT_NE(cap.str().find("trace 1"), std::string::npos);
+  ASSERT_NE(cap.str().find("debug 2"), std::string::npos);
+  ASSERT_NE(cap.str().find("info 3"), std::string::npos);
+  ASSERT_NE(cap.str().find("warn 4"), std::string::npos);
+  ASSERT_NE(cap.str().find("error 5"), std::string::npos);
+  ASSERT_NE(cap.str().find("fatal 6"), std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -57,9 +57,9 @@ TEST(UlogFmt, LevelFilter) {
   logger.warn("visible warn");
   logger.error("visible error");
 
-  EXPECT_EQ(cap.str().find("filtered"), std::string::npos);
-  EXPECT_NE(cap.str().find("visible warn"), std::string::npos);
-  EXPECT_NE(cap.str().find("visible error"), std::string::npos);
+  ASSERT_EQ(cap.str().find("filtered"), std::string::npos);
+  ASSERT_NE(cap.str().find("visible warn"), std::string::npos);
+  ASSERT_NE(cap.str().find("visible error"), std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -72,7 +72,7 @@ TEST(UlogFmt, SourceLocation) {
   logger.info("location test");
 
   // The captured output should contain this file's name
-  EXPECT_NE(cap.str().find("ulog_fmt_test"), std::string::npos);
+  ASSERT_NE(cap.str().find("ulog_fmt_test"), std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -84,10 +84,10 @@ TEST(UlogFmt, FormatSpecifiers) {
 
   logger.info("int={} float={:.2f} str={} hex={:#x}", 42, 3.14, "hi", 255);
 
-  EXPECT_NE(cap.str().find("int=42"), std::string::npos);
-  EXPECT_NE(cap.str().find("float=3.14"), std::string::npos);
-  EXPECT_NE(cap.str().find("str=hi"), std::string::npos);
-  EXPECT_NE(cap.str().find("hex=0xff"), std::string::npos);
+  ASSERT_NE(cap.str().find("int=42"), std::string::npos);
+  ASSERT_NE(cap.str().find("float=3.14"), std::string::npos);
+  ASSERT_NE(cap.str().find("str=hi"), std::string::npos);
+  ASSERT_NE(cap.str().find("hex=0xff"), std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -104,9 +104,31 @@ TEST(UlogFmt, RawOutput) {
 
   logger.raw(ulog::level::info, "raw {}", 7);
 
-  EXPECT_NE(cap.str().find("raw 7"), std::string::npos);
+  ASSERT_NE(cap.str().find("raw 7"), std::string::npos);
   // raw() should not include a trailing newline from the header logic
-  EXPECT_EQ(cap.str().find('\n'), std::string::npos);
+  ASSERT_EQ(cap.str().find('\n'), std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// raw(level::off, ...) and disabled output/level::off suppress logging
+// ---------------------------------------------------------------------------
+TEST(UlogFmt, RawOffAndDisabledLevelProduceNoOutput) {
+  ulog::Logger logger;
+  OutputCapture cap(logger);
+
+  logger.set_level(ulog::level::trace);
+  logger.raw(ulog::level::off, "off raw {}", 1);
+  ASSERT_TRUE(cap.str().empty());
+
+  logger.set_level(ulog::level::off);
+  logger.fatal("suppressed by off {}", 2);
+  logger.raw(ulog::level::fatal, "suppressed raw {}", 3);
+  ASSERT_TRUE(cap.str().empty());
+
+  logger.set_level(ulog::level::trace);
+  logger.enable_output(false);
+  logger.fatal("suppressed by disable {}", 4);
+  ASSERT_TRUE(cap.str().empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -122,14 +144,14 @@ TEST(UlogFmt, AutoIncludeViaUlogH) {
 }
 
 // ---------------------------------------------------------------------------
-// Free functions compile and forward to the default logger
+// Free functions forward to the default logger and emit each level
 // ---------------------------------------------------------------------------
 TEST(UlogFmt, FreeFunctions) {
-  // Set a no-op output so the global logger doesn't write to stdout
-  ulog::get_default_logger().set_output_callback(
-      [](void*, const char*) -> int { return 0; });
+  auto& def = ulog::get_default_logger();
+  def.set_level(ulog::level::trace);
+  def.enable_output(true);
+  OutputCapture cap(def);
 
-  // These must compile and not crash
   ulog::trace("trace free {}", 1);
   ulog::debug("debug free {}", 2);
   ulog::info("info free {}", 3);
@@ -137,4 +159,15 @@ TEST(UlogFmt, FreeFunctions) {
   ulog::error("error free {}", 5);
   ulog::fatal("fatal free {}", 6);
   ulog::raw(ulog::level::info, "raw free {}", 7);
+
+  // Detach capture before cap goes out of scope.
+  def.set_output_callback([](void*, const char*) -> int { return 0; });
+
+  ASSERT_NE(cap.str().find("trace free 1"), std::string::npos);
+  ASSERT_NE(cap.str().find("debug free 2"), std::string::npos);
+  ASSERT_NE(cap.str().find("info free 3"), std::string::npos);
+  ASSERT_NE(cap.str().find("warn free 4"), std::string::npos);
+  ASSERT_NE(cap.str().find("error free 5"), std::string::npos);
+  ASSERT_NE(cap.str().find("fatal free 6"), std::string::npos);
+  ASSERT_NE(cap.str().find("raw free 7"), std::string::npos);
 }

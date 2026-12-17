@@ -1,6 +1,11 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "ulog/ulog.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 static int put_str(void *user_data, const char *str) {
@@ -67,11 +72,12 @@ int main() {
   LOGGER_TOKEN(text);
 
   // Hex dump
-  LOGGER_HEX_DUMP(text, 45, 16);
+  LOGGER_HEX_DUMP(text, strlen(text), 16);
 
   // Output multiple tokens to one line
   time_t now = 1577259816;
-  struct tm lt = *localtime(&now);
+  struct tm lt = {0};
+  localtime_r(&now, &lt);
   LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
   LOGGER_MULTI_TOKEN(lt.tm_wday, lt.tm_hour, lt.tm_min, lt.tm_sec);
 

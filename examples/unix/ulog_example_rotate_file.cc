@@ -1,12 +1,14 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <vector>
 
 #include <zeroring/mpsc_ring.h>
 
 #include "ulog/error.h"
+#include "ulog/file/file_writer_buffered_io.h"
 #include "ulog/file/sink_async_wrapper.h"
 #include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
@@ -29,11 +31,12 @@ static void OutputFunc() {
     LOGGER_TOKEN(text);
 
     // Hex dump
-    LOGGER_HEX_DUMP(text, 45, 16);
+    LOGGER_HEX_DUMP(text, std::strlen(text), 16);
 
     // Output multiple tokens to one line
     time_t now = 1577259816;
-    struct tm lt = *localtime(&now);
+    struct tm lt{};
+    localtime_r(&now, &lt);
 
     LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
     LOGGER_MULTI_TOKEN(lt.tm_wday, lt.tm_hour, lt.tm_min, lt.tm_sec);
