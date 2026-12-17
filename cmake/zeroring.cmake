@@ -1,10 +1,10 @@
 # Locate the zeroring lock-free queue library, using this priority order:
 #
-#   1. Explicit local checkout (-DULOG_ZERORING_LOCAL_PATH=<path>) or sibling ../zeroring
+#   1. Explicit local checkout (-DULOG_ZERORING_LOCAL_PATH=<path> or -DULOG_USE_SIBLING_ZERORING=ON)
 #   2. System-installed zeroring (find_package(zeroring))
 #   3. Automatic download of zeroring v0.1.3 via FetchContent
 
-option(ULOG_USE_SIBLING_ZERORING "Use sibling ../zeroring checkout when present" ON)
+option(ULOG_USE_SIBLING_ZERORING "Use sibling ../zeroring checkout when present" OFF)
 set(ULOG_ZERORING_LOCAL_PATH "" CACHE PATH "Optional local path to a zeroring source tree")
 set(ULOG_ZERORING_IMPORTED FALSE)
 

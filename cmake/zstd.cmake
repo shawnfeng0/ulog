@@ -13,6 +13,7 @@ if (NOT zstd_FOUND)
     FetchContent_Declare(
             zstd
             URL https://github.com/facebook/zstd/archive/refs/tags/v1.5.6.zip
+            URL_HASH SHA256=3b1c3b46e416d36931efd34663122d7f51b550c87f74de2d38249516fe7d8be5
             SOURCE_SUBDIR build/cmake
     )
     FetchContent_MakeAvailable(zstd)
