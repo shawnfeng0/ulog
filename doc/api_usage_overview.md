@@ -27,7 +27,7 @@ void logger_set_user_data(struct ulog_s *logger, void *user_data);
 typedef int (*ulog_output_callback)(void *user_data, const char *ptr);
 void logger_set_output_callback(struct ulog_s *logger, ulog_output_callback output_callback);
 
-// Set the callback function of log flush, which is executed when the log level is error
+// Set the callback function of log flush, which is executed after a FATAL log
 typedef void (*ulog_flush_callback)(void *user_data);
 void logger_set_flush_callback(struct ulog_s *logger, ulog_flush_callback flush_callback);
 

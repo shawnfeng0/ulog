@@ -71,8 +71,8 @@ void logger_set_output_callback(struct ulog_s *logger,
                                 ulog_output_callback output_callback);
 
 /**
- * Set the callback function of log flush, which is executed when the log level
- * is error
+ * Set the callback function of log flush, which is executed after a FATAL
+ * log is output
  *
  * @param logger
  * @param flush_callback Callback function to flush the log
@@ -169,9 +169,9 @@ bool logger_check_format(struct ulog_s *logger, int32_t format);
  * Output various tokens (Requires C++ 11 or GNU extension)
  * example:
  *  double pi = 3.14;
- *  LOG_TOKEN(pi);
- *  LOG_TOKEN(pi * 50.f / 180.f);
- *  LOG_TOKEN(&pi);  // print address of pi
+ *  LOGGER_TOKEN(pi);
+ *  LOGGER_TOKEN(pi * 50.f / 180.f);
+ *  LOGGER_TOKEN(&pi);  // print address of pi
  * output:
  *  (float) pi => 3.140000
  *  (float) pi * 50.f / 180.f => 0.872222
@@ -187,10 +187,10 @@ bool logger_check_format(struct ulog_s *logger, int32_t format);
  * example:
  *  time_t now = 1577232000; // 2019-12-25 00:00:00
  *  struct tm* lt = localtime(&now);
- *  LOG_MULTI_TOKEN(lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday);
+ *  LOGGER_MULTI_TOKEN(lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday);
  * output:
  *  lt->tm_year + 1900 => 2019, lt->tm_mon + 1 => 12, lt->tm_mday => 25
- * @param token Same definition as LOG_TOKEN parameter, but can output up to 16
+ * @param token Same definition as LOGGER_TOKEN parameter, but can output up to 16
  * tokens at the same time
  */
 #define LOGGER_LOCAL_MULTI_TOKEN(logger, ...) \
@@ -201,7 +201,7 @@ bool logger_check_format(struct ulog_s *logger, int32_t format);
 /**
  * Statistics code running time,
  * example:
- * LOG_TIME_CODE(
+ * LOGGER_TIME_CODE(
  *
  * uint32_t n = 1000 * 1000;
  * while (n--);
@@ -219,7 +219,7 @@ bool logger_check_format(struct ulog_s *logger, int32_t format);
  * example:
  *  char str1[5] = "test";
  *  char str2[10] = "1234";
- *  LOG_HEX_DUMP(&str1, 20, 16);
+ *  LOGGER_HEX_DUMP(&str1, 20, 16);
  * output:
  *  hex_dump(data:&str1, length:20, width:8) =>
  *  7fff2f556921  74 65 73 74  00 31 32 33  |test.123|

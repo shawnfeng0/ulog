@@ -7,7 +7,8 @@ A library written in C/C ++ for printing logs of lightweight embedded devices.
 ## Platforms and Dependent
 
 * Current version only supports unix-like platforms.
-* LOGGER_TOKEN and LOGGER_MULTI_TOKEN requires C++11 or GCC extension support, but other functions are not needed.
+* The C core builds as strict C11. `LOGGER_TOKEN` / `LOGGER_MULTI_TOKEN` need C++11 or a GNU-style compiler (GCC/Clang); the other macros are portable.
+* The file sinks, compression writers and `logroller` are C++17 and use [zeroring](https://github.com/shawnfeng0/zeroring) for the async queue.
 
 ## Features
 
@@ -38,7 +39,8 @@ static int put_str(void *user_data, const char *str) {
 
 int main() {
   // Initial logger
-  logger_set_output_callback(ULOG_GLOBAL, NULL, put_str);
+  logger_set_user_data(ULOG_GLOBAL, NULL);
+  logger_set_output_callback(ULOG_GLOBAL, put_str);
 
   double pi = 3.14159265;
   // Different log levels
@@ -128,10 +130,12 @@ sudo make install
 
 [logroller](tools/logroller) is a command-line tool for circularly writing the output of other programs to some files via a pipe ("|").
 
-It is written using ulog's asynchronous fifo and extended headers for file loop writing.
+It is built on ulog's file sinks (`SinkRotatingFile`) and an asynchronous queue from [zeroring](https://github.com/shawnfeng0/zeroring) (`SinkAsyncWrapper`), with optional zstd / gzip / lz4 compression.
 
 Usage:
 
 ```bash
 your_program | logroller --file-path /tmp/example/log.txt --file-size=100000 --max-files=3
 ```
+
+See [logroller/README.md](tools/logroller/README.md) for all options.

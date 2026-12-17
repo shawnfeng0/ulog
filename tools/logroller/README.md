@@ -4,7 +4,7 @@ Loop logging of standard inputs to several files
 
 This is a command-line tool for circularly writing the output of other programs to some files via a pipe ("|").
 
-Written using ulog's asynchronous fifo and extended headers for file loop writing.
+Built on ulog's file sinks and an asynchronous zeroring queue (`SinkAsyncWrapper`).
 
 ## Base Usage
 
@@ -14,9 +14,9 @@ your_program | logroller --file-path /tmp/example/log.txt --file-size=100KB --ma
 
 This will output the output of your program to `/tmp/example/log.txt` through `logroller`, and limit the size and number of a single file according to the options.
 
-Eventually there will be `log.3.txt, log.2.txt, log.1.txt, log.txt` in the `/tmp/example` directory.
+Eventually there will be `log.2.txt, log.1.txt, log.txt` in the `/tmp/example` directory (at most `--max-files` files; the oldest is deleted on rotation).
 
-These files will circulate in the order `log.(N).txt -> log.(N+1).txt`, and always keep at least 3 complete files.
+These files will circulate in the order `log.(N).txt -> log.(N+1).txt`; once full, there are always `--max-files` files on disk, including the one being written.
 
 The `log.txt` can be viewed in real time using `tail -F /tmp/example/log.txt`.
 
@@ -80,8 +80,26 @@ Buffer options:
 Compress options:
       --zstd-compress          Compress with zstd  (default=off)
       --zstd-params=PARAMS     Parameters for zstd compression,
-                                 larger == more compression and memory (e.g.,
-                                 level=3,window-log=21,chain-log=16,hash-log=17)
+                                 preset=min|low|balanced|high (default
+                                 balanced), then optional overrides:
+                                 level,window-log,chain-log,hash-log,search-log,min-match,target-length,strategy,frame-size
+                                 (e.g., preset=low,level=3,frame-size=512K).
+                                 Larger == more compression and memory
+      --gzip-compress          Compress with deflate (gzip format, .gz); less
+                                 memory than zstd below ~150KB  (default=off)
+      --gzip-params=PARAMS     Parameters for gzip compression,
+                                 preset=tiny|min|low|balanced|high (default
+                                 balanced), then optional overrides:
+                                 level,window-bits,mem-level,strategy,frame-size
+                                 (e.g., preset=low,level=9)
+      --lz4-compress           Compress with LZ4 (standard .lz4 frame, linked
+                                 small blocks); fastest, best below ~12KB of
+                                 memory  (default=off)
+      --lz4-params=PARAMS      Parameters for lz4 compression,
+                                 preset=tiny|low|balanced|high (default
+                                 balanced), then optional overrides:
+                                 block-size,history-size,acceleration,frame-size
+                                 (e.g., preset=tiny,history-size=4K)
 
 The SIZE parameter units are K, M, G (power of 1024). If the unit is not
 specified, the default is bytes.

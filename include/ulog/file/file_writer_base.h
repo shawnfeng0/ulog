@@ -27,22 +27,19 @@ class FileWriterBase {
    * @param filename File name.
    * @param truncate If true, the file will be truncated.
    * @param limit File write data size limit
-   * @return 0 if success
-   * @return Negative numbers are errors, use Status to judge
+   * @return Status::OK() if success, or an error Status
    */
   virtual Status Open(const std::string& filename, bool truncate, size_t limit) = 0;
 
   /**
    * Flush the file.
-   * @return 0 if success
-   * @return Negative numbers are errors, use Status to judge
+   * @return Status::OK() if success, or an error Status
    */
   virtual Status Flush() = 0;
 
   /**
    * Close the file.
-   * @return 0 if success
-   * @return Negative numbers are errors, use Status to judge
+   * @return Status::OK() if success, or an error Status
    */
   virtual Status Close() = 0;
 

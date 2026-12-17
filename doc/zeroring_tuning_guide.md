@@ -12,7 +12,7 @@
 | --- | --- | --- | --- | --- |
 | `zeroring::SpscRing<std::byte>` | 严格单生产者单消费者（如 `logroller` 管道读 -> 落盘） | 固定单块 arena | 零 CAS、两段连续零拷贝批量读、延迟最低 | 仅限 1 个写线程 |
 | `zeroring::MpscRing<std::byte>`（默认） | 多线程并发写日志 -> 单后台落盘线程 | 固定单块 arena（与线程数无关） | 内存可控、支持变长帧零拷贝、线性一致 `Flush()` | 4+ 线程高频写同个 arena 时，所有生产者竞争同一个 `write_pos_` 缓存行 |
-| `zeroring::ShardedMpscRing<std::byte>` | 多核极高吞吐日志（4P1C+ 且内存充裕） | 每活跃生产者线程独立一块 SPSC 分片 | 生产者之间 **0 CAS 争用**，4P1C 吞吐可达单 arena 的 ~6–7× | 内存随活跃生产者线程数线性增长；不保证跨线程全局 FIFO 顺序（按分片轮询消费） |
+| `zeroring::ShardedMpscRing<std::byte>` | 多核极高吞吐日志（4P1C+ 且内存充裕） | 每个分片独立 SPSC 环（`fifo_size` 作为 `shard_capacity`，默认按 `MaxProducers` 预分配全部分片） | 生产者之间 **0 CAS 争用**，4P1C 吞吐可达单 arena 的 ~6–7× | 总内存 ≈ `fifo_size × 分片数`，请使用较小的 `fifo_size`；不保证跨线程全局 FIFO 顺序（按分片轮询消费） |
 | `zeroring::MpmcRing<std::byte>` | 多写多读 / 多订阅者广播 | 固定单块 arena | 支持多消费者竞争与 Pub/Sub 广播 | 异步文件日志通常只有 1 个落盘线程，不需要 MPMC 的额外开销 |
 
 **选型建议**：
@@ -36,7 +36,7 @@
 
 ### 2.2 `notify_watermark_bytes`（消费者批量唤醒水位）
 
-`SinkAsyncWrapper` 提供可选构造重载，直接透传给 `zeroring::CommonOptions::notify_watermark_bytes`（默认 `0`）：
+`SinkAsyncWrapper` 提供可选构造重载，直接透传给 `zeroring::CommonOptions::notify_watermark_bytes`（默认 `0`）。`SinkAsyncWrapper` 构造时会通过 `zeroring::RingNotifyBinding` 绑定阻塞等待钩子（`set_notify_hooks()`），因此空闲时消费者真正休眠，而不是自旋轮询：
 
 ```cpp
 // 默认：notify_watermark_bytes = 0（每次写入都尝试唤醒消费者）
@@ -56,7 +56,7 @@ auto sink_batched = std::make_unique<ulog::file::SinkAsyncWrapper<>>(
   4. 消费者 `pop_batch_for(max_flush_period, ...)` 超时返回。
 - **取舍**：
   - **`0`（默认）**：写入后立刻唤醒消费者，单条日志落盘延迟最低（适合低频、实时排查、告警日志）。
-  - **`4 KB ~ 64 KB`（或 `fifo_size / 8 ~ fifo_size / 4`）**：显著减少高并发下的 `seq_cst` 屏障、futex/cv 唤醒与上下文切换次数，同时让消费者每次醒来都能批量刷盘（适合高频后台文件日志）。
+  - **`4 KB ~ 64 KB`（或 `fifo_size / 8 ~ fifo_size / 4`）**：显著减少高并发下的 futex/cv 唤醒与上下文切换次数，同时让消费者每次醒来都能批量刷盘（适合高频后台文件日志）。
   - **注意**：低频日志场景若设了较大水位，日志最多会等待 `max_flush_period`（或显式 `Flush()`）才落盘。
 
 ### 2.3 `MpscOptions::enable_shrink_on_commit`（提交收缩开关）
@@ -69,13 +69,12 @@ auto sink_batched = std::make_unique<ulog::file::SinkAsyncWrapper<>>(
   - 适用于**写入前已知确切长度**的场景（如 `SinkAsyncWrapper::SinkIt()` 直接调 `try_write_bytes(data, len)`，几乎不会发生 partial commit / cancel）。
   - 禁用回退后，`claim_frame()` 的 CAS 可安全降级为纯 **`std::memory_order_relaxed`**（在 ARM64 上从带 acquire 语义的原子指令降为轻量 `cas`/`ldxr`），在高争用 4P1C 场景下显著降低争用开销；万一偶发 partial commit / cancel，也会自动回退为尾随 `SKIP` 帧由消费者安全跳过。
 
-### 2.4 `wait_strategy` 与 `enable_notify`
+### 2.4 `wait_strategy`（`zeroring` 仅提供 `kPark` 与 `kSpinThenPark`）
 
 | 策略 | 特点 | 适用场景 |
 | --- | --- | --- |
-| `WaitStrategy::kPark`（默认） | 立即走 `Eventcount` 休眠等待，空闲 0% CPU | 绝大多数异步日志场景（推荐） |
+| `WaitStrategy::kPark`（默认） | 无自旋，立即进入阻塞等待（依赖已绑定的 notify hooks），空闲时几乎不占 CPU | 绝大多数异步日志场景（推荐） |
 | `WaitStrategy::kSpinThenPark` | 先短自旋再休眠（`Waiter::wait_for` 已在取时钟前先尝试快路径） | 极低延迟、有突发短间隔消息且 CPU 充裕的场景 |
-| `WaitStrategy::kBusySpin` / `kYield` | 持续自旋 / 让出时间片 | 仅限独占物理核的极限低延迟场景；**线程数 > CPU 核数时切忌用 `yield()`/自旋，会导致严重调度抖动** |
 
 ### 2.5 `max_flush_period` 与 `Flush()`
 
@@ -92,7 +91,7 @@ auto sink_batched = std::make_unique<ulog::file::SinkAsyncWrapper<>>(
 - **坑**：如果在每次 `SinkIt()` 里临时构造 `Producer(umq_)`（传入 `shared_ptr`），每次写日志都会触发 `shared_ptr` 控制块引用计数的原子 `+1/-1`，在多线程下会制造严重缓存行乒乓，吞吐直接腰斩。
 - **正确做法**：
   - 短生命周期临时对象使用非拥有构造 **`Producer(*umq_)`**（`SinkAsyncWrapper::SinkIt()` 已采用）；
-  - 若业务侧自己直接使用 `zeroring` 且线程固定，优先让每个写线程**长期复用同一个 `Producer` 实例**，这样可以复用其内部的 `cached_read_pos_` 影子缓存，避免每次写入都跨核读取 `read_pos_`。
+  - 若业务侧自己直接使用 `zeroring` 且线程固定，优先让每个写线程**长期复用同一个 `Producer` 实例**，这样可以复用其内部缓存的消费位置（如 `SpscRing::Producer` 的 `cached_out_`），避免每次写入都跨核读取消费游标。
 
 ### 3.2 编译期宏调优
 
@@ -102,7 +101,7 @@ auto sink_batched = std::make_unique<ulog::file::SinkAsyncWrapper<>>(
 | --- | --- | --- |
 | `ZERORING_CACHELINE_SIZE` | `aarch64` 默认 `128`，`x86_64` 默认 `64`，单核 MCU 默认 `4` | 消除 `write_pos_` / `read_pos_` / notifier 伪共享。Apple Silicon / 部分 ARM64 服务器为 128 B 缓存行，实测从 64 B 改为 128 B 可让 4P1C 吞吐提升 **+50% 以上**；在 64 B 硬件上多隔 64 B 几乎无代价（每个 Ring 控制块仅多几百字节）。 |
 | `ZERORING_MIN_FRAME_ALIGN` | 64 位宿主机默认 `8`，32 位 / 单核 / Cortex-M 默认 `4` | 保证 64 位 `memcpy`/清零与 POD 视图天然 8 B 对齐，避免非对齐访问惩罚。 |
-| `ZERORING_ENABLE_TELEMETRY` | 宿主机默认 `1`（运行时 `enable_stats = false` 仅 1 次分支预测），Cortex-M 默认 `0` | 嵌入式省 SRAM 或追求极致代码体积时可编译期设为 `0`。 |
+| `ZERORING_ENABLE_TELEMETRY` | 默认 `0`（`core/config.h`）；运行时由 `CommonOptions::telemetry`（`TelemetryLevel::kOff/kBasic/kDetailed`）控制 | 需要队列统计时编译期设为 `1` 并在 Options 中开启；默认关闭即零开销。 |
 
 ### 3.3 配合下游缓冲写，避开“大消息全清零”陷阱
 
