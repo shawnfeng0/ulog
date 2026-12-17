@@ -219,3 +219,11 @@ void logger_format_disable(struct ulog_s *logger, int32_t format);
 // ULOG_LEVEL_FATAL
 void logger_set_output_level(struct ulog_s *logger, enum ulog_level_e level);
 ```
+
+## Thread safety
+
+Logging calls may be made concurrently from multiple threads. Logger configuration
+(`logger_set_user_data`, `logger_set_output_callback`, `logger_set_flush_callback`,
+`logger_set_output_level`, `logger_format_enable/disable`, `logger_destroy`) is not synchronized:
+configure the logger once at startup, before other threads start logging. Changing it while
+other threads are logging is a data race.

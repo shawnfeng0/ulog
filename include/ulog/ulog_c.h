@@ -41,6 +41,18 @@ struct ulog_s *logger_create(void);
 void logger_destroy(struct ulog_s **logger_ptr);
 
 /**
+ * Thread-safety contract
+ *
+ * Logging calls (logger_log_with_header/logger_raw/LOG_* macros) may be issued
+ * concurrently from multiple threads. Configuration is NOT synchronized:
+ * logger_set_user_data, logger_set_output_callback, logger_set_flush_callback,
+ * logger_set_output_level, logger_format_enable/disable and logger_destroy must
+ * be called while no other thread is logging with that logger (typically once at
+ * startup, before any logging thread is created). Changing them concurrently
+ * with logging is a data race.
+ */
+
+/**
  * Set user data, each output will be passed to output_callback/flush_callback,
  * making the output more flexible.
  *
