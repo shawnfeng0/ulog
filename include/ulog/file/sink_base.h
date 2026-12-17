@@ -4,6 +4,9 @@
 
 #pragma once
 
+#include <chrono>
+#include <cstddef>
+
 #include "ulog/status.h"
 
 namespace ulog::file {
@@ -29,8 +32,7 @@ public:
 
   /**
    * Flush the file.
-   * @return 0 if success
-   * @return Negative numbers are errors, use Status to judge
+   * @return Status::OK() if success, or an error Status
    */
   virtual Status Flush() = 0;
 };

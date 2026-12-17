@@ -2,6 +2,9 @@
 
 #include <sys/stat.h>
 
+#include <cerrno>
+#include <cstddef>
+#include <cstdio>
 #include <string>
 #include <tuple>
 
@@ -16,6 +19,11 @@ static constexpr char kFolderSep = '/';
 static inline bool path_exists(const std::string &filename) {
   struct stat buffer{};
   return (::stat(filename.c_str(), &buffer) == 0);
+}
+
+static inline bool is_dir(const std::string &path) {
+  struct stat st{};
+  return (::stat(path.c_str(), &st) == 0) && S_ISDIR(st.st_mode);
 }
 
 // Return file size according to open FILE* object
@@ -43,8 +51,11 @@ static inline std::size_t filesize(FILE *f) {
 // return true on success
 static inline bool mkdir_(const std::string &path) {
   int ret = ::mkdir(path.c_str(), mode_t(0755));
-  if (ret == 0 || (ret == -1 && errno == EEXIST)) {
+  if (ret == 0) {
     return true;
+  }
+  if (ret == -1 && errno == EEXIST) {
+    return is_dir(path);
   }
   return false;
 }
@@ -52,12 +63,12 @@ static inline bool mkdir_(const std::string &path) {
 // create the given directory - and all directories leading to it
 // return true on success or if the directory already exists
 static inline bool create_dir(const std::string &path) {
-  if (path_exists(path)) {
+  if (path.empty()) {
     return true;
   }
 
-  if (path.empty()) {
-    return true;
+  if (path_exists(path)) {
+    return is_dir(path);
   }
 
   size_t search_offset = 0;
@@ -70,8 +81,12 @@ static inline bool create_dir(const std::string &path) {
 
     auto subdir = path.substr(0, token_pos);
 
-    if (!subdir.empty() && !path_exists(subdir) && !mkdir_(subdir)) {
-      return false;  // return error if failed creating dir
+    if (!subdir.empty()) {
+      if (path_exists(subdir)) {
+        if (!is_dir(subdir)) return false;
+      } else if (!mkdir_(subdir)) {
+        return false;  // return error if failed creating dir
+      }
     }
     search_offset = token_pos + 1;
   } while (search_offset < path.size());

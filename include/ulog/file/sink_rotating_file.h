@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "ulog/error.h"
 #include "file_writer_buffered_io.h"
 #include "rotation_strategy_incremental.h"
 #include "rotation_strategy_rename.h"
@@ -50,8 +51,14 @@ class SinkRotatingFile final : public SinkBase {
       rotator_ = std::make_unique<RotationStrategyRename>(basename, ext, max_files_);
     }
 
+    if (!create_dir(dir_name(filename_))) {
+      ULOG_ERROR("Failed to create directory for: %s", filename_.c_str());
+    }
+
     if (rotate_on_open) {
-      rotator_->Rotate();
+      if (const auto status = rotator_->Rotate(); !status) {
+        ULOG_ERROR("Failed to rotate file on open: %s", status.ToString().c_str());
+      }
     }
 
     if (const auto status = writer_->Open(rotator_->LatestFilename(), rotate_on_open, file_size_); !status) {
@@ -78,7 +85,9 @@ class SinkRotatingFile final : public SinkBase {
       if (const auto close_status = writer_->Close(); !close_status) {
         ULOG_ERROR("Failed to close file before rotation: %s", close_status.ToString().c_str());
       }
-      rotator_->Rotate();
+      if (const auto rot_status = rotator_->Rotate(); !rot_status) {
+        return rot_status;
+      }
 
       status = writer_->Open(rotator_->LatestFilename(), true, file_size_);
       if (!status) {

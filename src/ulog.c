@@ -1,3 +1,18 @@
+#if defined(__APPLE__)
+#  ifndef _DARWIN_C_SOURCE
+#    define _DARWIN_C_SOURCE
+#  endif
+#elif defined(__linux__)
+#  ifndef _GNU_SOURCE
+#    define _GNU_SOURCE
+#  endif
+#else
+#  if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 200809L
+#    undef _POSIX_C_SOURCE
+#    define _POSIX_C_SOURCE 200809L
+#  endif
+#endif
+
 #include "ulog/ulog.h"
 
 #include <ctype.h>
@@ -108,9 +123,9 @@ void logger_destroy(struct ulog_s **logger_ptr) {
 }
 
 #define ULOG_SET(logger, dest, source)   \
-  ({                                     \
+  do {                                   \
     if (logger) (logger)->dest = source; \
-  })
+  } while (0)
 
 void logger_set_user_data(struct ulog_s *logger, void *user_data) { ULOG_SET(logger, user_data_, user_data); }
 
@@ -137,14 +152,14 @@ void logger_set_output_level(struct ulog_s *logger, enum ulog_level_e level) {
 }
 
 uint64_t logger_real_time_us() {
-  struct timespec tp;
-  clock_gettime(CLOCK_REALTIME, &tp);
+  struct timespec tp = {0, 0};
+  if (clock_gettime(CLOCK_REALTIME, &tp) != 0) return 0;
   return (uint64_t)(tp.tv_sec) * 1000 * 1000 + tp.tv_nsec / 1000;
 }
 
 uint64_t logger_monotonic_time_us() {
-  struct timespec tp;
-  clock_gettime(CLOCK_MONOTONIC, &tp);
+  struct timespec tp = {0, 0};
+  if (clock_gettime(CLOCK_MONOTONIC, &tp) != 0) return 0;
   return (uint64_t)(tp.tv_sec) * 1000 * 1000 + tp.tv_nsec / 1000;
 }
 

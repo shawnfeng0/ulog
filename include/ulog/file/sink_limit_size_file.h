@@ -4,22 +4,21 @@
 
 #pragma once
 
-#include <functional>
-#include <string>
-#include <vector>
+#include <chrono>
+#include <cstddef>
 #include <memory>
+#include <string>
 
-#include "file_writer_buffered_io.h"
-#include "rotation_strategy_incremental.h"
-#include "rotation_strategy_rename.h"
-#include "sink_base.h"
+#include "ulog/error.h"
+#include "ulog/file/file_writer_base.h"
+#include "ulog/file/sink_base.h"
 
 namespace ulog::file {
 
 class SinkLimitSizeFile final : public SinkBase {
  public:
   /**
-   * Outputs data to a file and rotates the file
+   * Outputs data to a file up to a fixed size limit (without rotation)
    * @param writer File writer
    * @param filename File name
    * @param file_size File write data size limit
@@ -28,7 +27,9 @@ class SinkLimitSizeFile final : public SinkBase {
       : file_size_(file_size),
         writer_(std::move(writer)),
         filename_(std::move(filename)) {
-    writer_->Open(filename_, true, file_size_);
+    if (const auto status = writer_->Open(filename_, true, file_size_); !status) {
+      ULOG_ERROR("Failed to open file: %s", status.ToString().c_str());
+    }
   }
 
   Status SinkIt(const void *data, const size_t len, [[maybe_unused]] std::chrono::milliseconds timeout) override {

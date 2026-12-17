@@ -133,37 +133,37 @@ bool logger_check_format(struct ulog_s *logger, int32_t format);
  * @param fmt Format of the format string
  * @param ... Parameters in the format
  */
-#define LOGGER_LOCAL_TRACE(logger, fmt, ...) \
-  ULOG_OUT_LOG(logger, ULOG_LEVEL_TRACE, fmt, ##__VA_ARGS__)
-#define LOGGER_TRACE(fmt, ...) \
-  LOGGER_LOCAL_TRACE(ULOG_GLOBAL, fmt, ##__VA_ARGS__)
+#define LOGGER_LOCAL_TRACE(logger, ...) \
+  ULOG_OUT_LOG(logger, ULOG_LEVEL_TRACE, __VA_ARGS__)
+#define LOGGER_TRACE(...) \
+  LOGGER_LOCAL_TRACE(ULOG_GLOBAL, __VA_ARGS__)
 
-#define LOGGER_LOCAL_DEBUG(logger, fmt, ...) \
-  ULOG_OUT_LOG(logger, ULOG_LEVEL_DEBUG, fmt, ##__VA_ARGS__)
-#define LOGGER_DEBUG(fmt, ...) \
-  LOGGER_LOCAL_DEBUG(ULOG_GLOBAL, fmt, ##__VA_ARGS__)
+#define LOGGER_LOCAL_DEBUG(logger, ...) \
+  ULOG_OUT_LOG(logger, ULOG_LEVEL_DEBUG, __VA_ARGS__)
+#define LOGGER_DEBUG(...) \
+  LOGGER_LOCAL_DEBUG(ULOG_GLOBAL, __VA_ARGS__)
 
-#define LOGGER_LOCAL_INFO(logger, fmt, ...) \
-  ULOG_OUT_LOG(logger, ULOG_LEVEL_INFO, fmt, ##__VA_ARGS__)
-#define LOGGER_INFO(fmt, ...) LOGGER_LOCAL_INFO(ULOG_GLOBAL, fmt, ##__VA_ARGS__)
+#define LOGGER_LOCAL_INFO(logger, ...) \
+  ULOG_OUT_LOG(logger, ULOG_LEVEL_INFO, __VA_ARGS__)
+#define LOGGER_INFO(...) LOGGER_LOCAL_INFO(ULOG_GLOBAL, __VA_ARGS__)
 
-#define LOGGER_LOCAL_WARN(logger, fmt, ...) \
-  ULOG_OUT_LOG(logger, ULOG_LEVEL_WARN, fmt, ##__VA_ARGS__)
-#define LOGGER_WARN(fmt, ...) LOGGER_LOCAL_WARN(ULOG_GLOBAL, fmt, ##__VA_ARGS__)
+#define LOGGER_LOCAL_WARN(logger, ...) \
+  ULOG_OUT_LOG(logger, ULOG_LEVEL_WARN, __VA_ARGS__)
+#define LOGGER_WARN(...) LOGGER_LOCAL_WARN(ULOG_GLOBAL, __VA_ARGS__)
 
-#define LOGGER_LOCAL_ERROR(logger, fmt, ...) \
-  ULOG_OUT_LOG(logger, ULOG_LEVEL_ERROR, fmt, ##__VA_ARGS__)
-#define LOGGER_ERROR(fmt, ...) \
-  LOGGER_LOCAL_ERROR(ULOG_GLOBAL, fmt, ##__VA_ARGS__)
+#define LOGGER_LOCAL_ERROR(logger, ...) \
+  ULOG_OUT_LOG(logger, ULOG_LEVEL_ERROR, __VA_ARGS__)
+#define LOGGER_ERROR(...) \
+  LOGGER_LOCAL_ERROR(ULOG_GLOBAL, __VA_ARGS__)
 
-#define LOGGER_LOCAL_FATAL(logger, fmt, ...) \
-  ULOG_OUT_LOG(logger, ULOG_LEVEL_FATAL, fmt, ##__VA_ARGS__)
-#define LOGGER_FATAL(fmt, ...) \
-  LOGGER_LOCAL_FATAL(ULOG_GLOBAL, fmt, ##__VA_ARGS__)
+#define LOGGER_LOCAL_FATAL(logger, ...) \
+  ULOG_OUT_LOG(logger, ULOG_LEVEL_FATAL, __VA_ARGS__)
+#define LOGGER_FATAL(...) \
+  LOGGER_LOCAL_FATAL(ULOG_GLOBAL, __VA_ARGS__)
 
-#define LOGGER_LOCAL_RAW(logger, fmt, ...) \
-  ULOG_OUT_RAW(logger, ULOG_LEVEL_RAW, fmt, ##__VA_ARGS__)
-#define LOGGER_RAW(fmt, ...) LOGGER_LOCAL_RAW(ULOG_GLOBAL, fmt, ##__VA_ARGS__)
+#define LOGGER_LOCAL_RAW(logger, ...) \
+  ULOG_OUT_RAW(logger, ULOG_LEVEL_RAW, __VA_ARGS__)
+#define LOGGER_RAW(...) LOGGER_LOCAL_RAW(ULOG_GLOBAL, __VA_ARGS__)
 
 /**
  * Output various tokens (Requires C++ 11 or GNU extension)

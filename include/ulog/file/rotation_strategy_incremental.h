@@ -1,10 +1,12 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdio>
 #include <fstream>
-#include <iostream>
 #include <string>
 #include <utility>
 
+#include "ulog/file/file.h"
 #include "rotation_strategy_base.h"
 #include "ulog/status.h"
 

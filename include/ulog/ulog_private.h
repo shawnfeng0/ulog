@@ -1,6 +1,14 @@
 #pragma once
 
+#include <inttypes.h>
 #include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "ulog/ulog_c.h"
 #define ULOG_STR_COLOR(color) "\x1b[" color "m"
 
 #define ULOG_STR_RESET ULOG_STR_COLOR("0")
@@ -56,10 +64,13 @@ static inline void logger_buffer_init(struct ulog_buffer_s *log_buf) {
 static inline int logger_vsnprintf(struct ulog_buffer_s *buffer,
                                    const char *fmt, va_list ap) {
   char *buffer_end = buffer->log_out_buf_ + sizeof(buffer->log_out_buf_);
-  int buffer_length = (int)(buffer_end - buffer->cur_buf_ptr_);
+  ptrdiff_t buffer_length = buffer_end - buffer->cur_buf_ptr_;
+  if (buffer_length <= 0) {
+    return 0;
+  }
 
   int expected_length =
-      vsnprintf((buffer)->cur_buf_ptr_, buffer_length, fmt, ap);
+      vsnprintf((buffer)->cur_buf_ptr_, (size_t)buffer_length, fmt, ap);
 
   if (expected_length < 0) {
     // Encoding error: keep what is already in the buffer, NUL-terminated
@@ -143,13 +154,15 @@ uint64_t logger_real_time_us();
 #endif
 
 #define ULOG_OUT_LOG(logger, level, ...)                              \
-  ({                                                                  \
+  do {                                                                \
     logger_log_with_header(logger, level, __FILENAME__, __FUNCTION__, \
-                           __LINE__, true, true, ##__VA_ARGS__);      \
-  })
+                           __LINE__, true, true, __VA_ARGS__);        \
+  } while (0)
 
-#define ULOG_OUT_RAW(logger, level, fmt, ...) \
-  ({ logger_raw(logger, level, fmt, ##__VA_ARGS__); })
+#define ULOG_OUT_RAW(logger, level, ...)      \
+  do {                                        \
+    logger_raw(logger, level, __VA_ARGS__);   \
+  } while (0)
 
 #define ULOG_GEN_TOKEN_FORMAT(color, format)                           \
   color ? ULOG_STR_BLUE "%s " ULOG_STR_RED "=> " ULOG_STR_GREEN format \
@@ -261,10 +274,10 @@ inline void print(struct ulog_buffer_s *log_buffer, bool color,
   ulog::_token::print(log_buffer, color, #token, (token))
 
 #else
-// C version: implemented through GCC extensionn
+// C version: implemented through GCC extension
 #if defined(__GNUC__) || defined(__clang__)
 #define ULOG_IS_SAME_TYPE(var, type) \
-  __builtin_types_compatible_p(typeof(var), typeof(type))
+  __builtin_types_compatible_p(__typeof__(var), __typeof__(type))
 #else
 #pragma message( \
     "LOG_TOKEN is not available, plese use c++11 or clang or gcc compiler.")
@@ -272,7 +285,7 @@ inline void print(struct ulog_buffer_s *log_buffer, bool color,
 #endif
 
 #define ULOG_OUT_TOKEN_IMPLEMENT(log_buffer, color, token)                     \
-  ({                                                                           \
+  do {                                                                         \
     if (ULOG_IS_SAME_TYPE(token, float) || ULOG_IS_SAME_TYPE(token, double)) { \
       logger_snprintf(log_buffer, ULOG_GEN_TOKEN_FORMAT(color, "%f"), #token,  \
                       token);                                                  \
@@ -328,41 +341,33 @@ inline void print(struct ulog_buffer_s *log_buffer, bool color,
       logger_snprintf(log_buffer, ULOG_GEN_TOKEN_FORMAT(color, "(none)"),      \
                       #token);                                                 \
     }                                                                          \
-  })
+  } while (0)
 #endif
 
-#define ULOG_OUT_TOKEN(logger, token)                                   \
-  ({                                                                    \
-    struct ulog_buffer_s log_buffer;                                    \
-    logger_buffer_init(&log_buffer);                                   \
-    ULOG_OUT_TOKEN_IMPLEMENT(                                           \
-        &log_buffer, logger_check_format(logger, ULOG_F_COLOR), token); \
-    LOGGER_LOCAL_DEBUG(logger, "%s", log_buffer.log_out_buf_);          \
-  })
+#define ULOG_OUT_TOKEN(logger, token)                                      \
+  do {                                                                     \
+    struct ulog_s *_ulog_internal_logger_ = (logger);                      \
+    struct ulog_buffer_s _ulog_internal_buf_;                              \
+    logger_buffer_init(&_ulog_internal_buf_);                              \
+    ULOG_OUT_TOKEN_IMPLEMENT(                                              \
+        &_ulog_internal_buf_,                                              \
+        logger_check_format(_ulog_internal_logger_, ULOG_F_COLOR), token); \
+    LOGGER_LOCAL_DEBUG(_ulog_internal_logger_, "%s",                       \
+                       _ulog_internal_buf_.log_out_buf_);                  \
+  } while (0)
 
 #define ULOG_EXPAND(...) __VA_ARGS__
-#define ULOG_EAT_COMMA(...) , ##__VA_ARGS__
 
-#define ULOG_ARG_COUNT_PRIVATE_MSVC(                                           \
-    _none, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14,    \
-    _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, \
-    _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, \
-    _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, \
-    _60, _61, _62, _63, _64, ...)                                              \
-  _64
-
-#define ULOG_ARG_COUNT_PRIVATE(...) \
-  ULOG_EXPAND(ULOG_ARG_COUNT_PRIVATE_MSVC(__VA_ARGS__))
+#define ULOG_ARG_COUNT_N(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, \
+                         _13, _14, _15, _16, N, ...)                        \
+  N
 
 /**
- * Get the number of parameters of the function-like macro
+ * Get the number of parameters of the function-like macro (1..16)
  */
-#define ULOG_ARG_COUNT(...)                                                   \
-  ULOG_ARG_COUNT_PRIVATE(                                                     \
-      NULL ULOG_EAT_COMMA(__VA_ARGS__), 64, 63, 62, 61, 60, 59, 58, 57, 56,   \
-      55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, \
-      37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, \
-      19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+#define ULOG_ARG_COUNT(...)                                            \
+  ULOG_EXPAND(ULOG_ARG_COUNT_N(__VA_ARGS__, 16, 15, 14, 13, 12, 11,    \
+                               10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0))
 
 /**
  * String concatenation
@@ -371,54 +376,76 @@ inline void print(struct ulog_buffer_s *log_buffer, bool color,
 #define ULOG_MACRO_CONCAT(l, r) ULOG_MACRO_CONCAT_PRIVATE(l, r)
 #define ULOG_UNIQUE(name) ULOG_MACRO_CONCAT(name, __LINE__)
 
-#define ULOG_OUT_MULTI_TOKEN(logger, ...)                                     \
-  ({                                                                          \
-    struct ulog_buffer_s log_buffer;                                          \
-    logger_buffer_init(&log_buffer);                                         \
-    ULOG_EXPAND(ULOG_MACRO_CONCAT(ULOG_TOKEN_AUX_,                            \
-                                  ULOG_ARG_COUNT(__VA_ARGS__))(               \
-        &log_buffer, logger_check_format(logger, ULOG_F_COLOR), __VA_ARGS__)) \
-    LOGGER_LOCAL_DEBUG(logger, "%s", log_buffer.log_out_buf_);                \
-  })
-
 #define ULOG_OUT_TOKEN_WRAPPER(log_buffer, color, token, left)         \
-  ({                                                                   \
+  do {                                                                 \
     ULOG_OUT_TOKEN_IMPLEMENT(log_buffer, color, token);                \
     if (left)                                                          \
       logger_snprintf(log_buffer, (color) ? ULOG_STR_RED ", " : ", "); \
     else if (color)                                                    \
       logger_snprintf(log_buffer, ULOG_STR_RESET);                     \
-  })
+  } while (0)
 
-#define ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, ...)                        \
-  ULOG_OUT_TOKEN_WRAPPER(log_buffer, color, _1, ULOG_ARG_COUNT(__VA_ARGS__)); \
-  ULOG_MACRO_CONCAT(ULOG_TOKEN_AUX_, ULOG_ARG_COUNT(__VA_ARGS__))
+#define ULOG_TOKEN_AUX_1(buf, col, _1) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 0);
+#define ULOG_TOKEN_AUX_2(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_1(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_3(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_2(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_4(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_3(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_5(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_4(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_6(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_5(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_7(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_6(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_8(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_7(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_9(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);  \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_8(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_10(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);   \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_9(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_11(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);   \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_10(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_12(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);   \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_11(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_13(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);   \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_12(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_14(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);   \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_13(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_15(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);   \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_14(buf, col, __VA_ARGS__))
+#define ULOG_TOKEN_AUX_16(buf, col, _1, ...) \
+  ULOG_OUT_TOKEN_WRAPPER(buf, col, _1, 1);   \
+  ULOG_EXPAND(ULOG_TOKEN_AUX_15(buf, col, __VA_ARGS__))
 
-#define ULOG_TOKEN_AUX_0(log_buffer, color, ...)
-#define ULOG_TOKEN_AUX_1(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
-#define ULOG_TOKEN_AUX_2(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
-#define ULOG_TOKEN_AUX_3(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
-#define ULOG_TOKEN_AUX_4(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
-#define ULOG_TOKEN_AUX_5(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
-#define ULOG_TOKEN_AUX_6(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
-#define ULOG_TOKEN_AUX_7(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
-#define ULOG_TOKEN_AUX_8(log_buffer, color, _1, ...)                  \
-  ULOG_EXPAND(ULOG_LOG_TOKEN_AUX(log_buffer, color, _1, __VA_ARGS__)( \
-      log_buffer, color, __VA_ARGS__))
+#define ULOG_OUT_MULTI_TOKEN(logger, ...)                             \
+  do {                                                                \
+    struct ulog_s *_ulog_internal_logger_ = (logger);                 \
+    const bool _ulog_internal_color_ =                                \
+        logger_check_format(_ulog_internal_logger_, ULOG_F_COLOR);    \
+    struct ulog_buffer_s _ulog_internal_buf_;                         \
+    logger_buffer_init(&_ulog_internal_buf_);                         \
+    ULOG_EXPAND(ULOG_MACRO_CONCAT(ULOG_TOKEN_AUX_,                    \
+                                  ULOG_ARG_COUNT(__VA_ARGS__))(       \
+        &_ulog_internal_buf_, _ulog_internal_color_, __VA_ARGS__))    \
+    LOGGER_LOCAL_DEBUG(_ulog_internal_logger_, "%s",                  \
+                       _ulog_internal_buf_.log_out_buf_);             \
+  } while (0)
 
 #define ULOG_FORMAT_FOR_TIME_CODE(logger, string_format, time_format, unit) \
   logger_check_format(logger, ULOG_F_COLOR) ? ULOG_STR_GREEN                \
@@ -427,18 +454,21 @@ inline void print(struct ulog_buffer_s *log_buffer, bool color,
                                             : "time { " string_format       \
                                               " } => " time_format unit
 
-#define ULOG_TIME_CODE(logger, ...)                                          \
-  ({                                                                         \
-    uint64_t ULOG_UNIQUE(start) = logger_monotonic_time_us();                \
-    __VA_ARGS__;                                                             \
-    uint64_t ULOG_UNIQUE(diff) =                                             \
-        logger_monotonic_time_us() - ULOG_UNIQUE(start);                     \
-    const char *ULOG_UNIQUE(code_str) = #__VA_ARGS__;                        \
-    LOGGER_DEBUG(                                                            \
-        ULOG_FORMAT_FOR_TIME_CODE(logger, "%.64s%s", "%" PRIu64, "us"),      \
-        ULOG_UNIQUE(code_str),                                               \
-        strlen(ULOG_UNIQUE(code_str)) > 64 ? "..." : "", ULOG_UNIQUE(diff)); \
-    ULOG_UNIQUE(diff);                                                       \
+#define ULOG_TIME_CODE(logger, ...)                                            \
+  __extension__({                                                              \
+    struct ulog_s *ULOG_UNIQUE(_ulog_l) = (logger);                            \
+    uint64_t ULOG_UNIQUE(start) = logger_monotonic_time_us();                  \
+    __VA_ARGS__;                                                               \
+    uint64_t ULOG_UNIQUE(diff) =                                               \
+        logger_monotonic_time_us() - ULOG_UNIQUE(start);                       \
+    const char *ULOG_UNIQUE(code_str) = #__VA_ARGS__;                          \
+    LOGGER_LOCAL_DEBUG(                                                        \
+        ULOG_UNIQUE(_ulog_l),                                                  \
+        ULOG_FORMAT_FOR_TIME_CODE(ULOG_UNIQUE(_ulog_l), "%.64s%s", "%" PRIu64, \
+                                  "us"),                                       \
+        ULOG_UNIQUE(code_str),                                                 \
+        strlen(ULOG_UNIQUE(code_str)) > 64 ? "..." : "", ULOG_UNIQUE(diff));   \
+    ULOG_UNIQUE(diff);                                                         \
   })
 
 #define ULOG_GEN_COLOR_FORMAT_FOR_HEX_DUMP(place1, place2, place3, place4)    \
@@ -454,9 +484,17 @@ inline void print(struct ulog_buffer_s *log_buffer, bool color,
                   ", ", "width", ":", "%" PRIuMAX ULOG_STR_RED ") =>")         \
       : "hex_dump(data:%s, length:%" PRIuMAX ", width:%" PRIuMAX ")"
 
-#define ULOG_HEX_DUMP(logger, data, length, width)                         \
-  ({                                                                       \
-    LOGGER_LOCAL_DEBUG(logger, ULOG_HEX_DUMP_FORMAT(logger), #data,        \
-                       (uintmax_t)(length), (uintmax_t)(width));           \
-    logger_hex_dump(logger, data, length, width, (uintptr_t)(data), true); \
+#define ULOG_HEX_DUMP(logger, data, length, width)                             \
+  __extension__({                                                              \
+    struct ulog_s *ULOG_UNIQUE(_ulog_l) = (logger);                            \
+    const void *ULOG_UNIQUE(_ulog_d) = (data);                                 \
+    const size_t ULOG_UNIQUE(_ulog_len) = (length);                            \
+    const size_t ULOG_UNIQUE(_ulog_w) = (width);                               \
+    LOGGER_LOCAL_DEBUG(ULOG_UNIQUE(_ulog_l),                                   \
+                       ULOG_HEX_DUMP_FORMAT(ULOG_UNIQUE(_ulog_l)), #data,      \
+                       (uintmax_t)ULOG_UNIQUE(_ulog_len),                      \
+                       (uintmax_t)ULOG_UNIQUE(_ulog_w));                       \
+    logger_hex_dump(ULOG_UNIQUE(_ulog_l), ULOG_UNIQUE(_ulog_d),                \
+                    ULOG_UNIQUE(_ulog_len), ULOG_UNIQUE(_ulog_w),              \
+                    (uintptr_t)ULOG_UNIQUE(_ulog_d), true);                    \
   })

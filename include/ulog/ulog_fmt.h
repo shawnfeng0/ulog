@@ -31,11 +31,25 @@
 #include <string>
 #include <type_traits>
 
+#if defined(__has_include)
+#  if __has_include(<version>)
+#    include <version>
+#  endif
+#endif
+
 // Select the format backend:
-//   ULOG_FMT_USE_STD=1  → C++20 std::format (set by cmake/fmt.cmake priority 1)
-//   otherwise           → {fmt} library      (system or downloaded, priority 2/3)
-#if defined(ULOG_FMT_USE_STD) || \
-    (defined(__cpp_lib_format) && __cpp_lib_format >= 202106L)
+//   ULOG_FMT_USE_STD=1  → C++20 std::format
+//   ULOG_FMT_USE_STD=0  → {fmt} library
+//   unspecified         → auto-detect std::format in C++20+, else {fmt}
+#if defined(ULOG_FMT_USE_STD)
+#  if ULOG_FMT_USE_STD
+#    include <format>
+#    define ULOG_FMT_USE_STD_ 1
+#  else
+#    include <fmt/format.h>
+#    define ULOG_FMT_USE_STD_ 0
+#  endif
+#elif defined(__cpp_lib_format) && __cpp_lib_format >= 202106L
 #  include <format>
 #  define ULOG_FMT_USE_STD_ 1
 #else
@@ -127,7 +141,7 @@ inline std::string do_format(format_string<Args...> fmt_str, Args&&... args) {
 // Function parameters are never constant expressions, so the loc_fmt_str
 // constructor must itself be consteval to propagate that requirement.
 // With {fmt} the check is constexpr-friendly, so no keyword is needed.
-#if ULOG_FMT_USE_STD_
+#if ULOG_FMT_USE_STD_ || (defined(__cpp_consteval) && __cpp_consteval >= 201811L)
 #  define ULOG_FMT_STRLIT_CTOR consteval
 #else
 #  define ULOG_FMT_STRLIT_CTOR
@@ -212,8 +226,8 @@ inline const char* basename(const char* path) noexcept {
 }
 
 inline uint64_t real_time_us() noexcept {
-  struct timespec tp;
-  clock_gettime(CLOCK_REALTIME, &tp);
+  struct timespec tp{};
+  if (clock_gettime(CLOCK_REALTIME, &tp) != 0) return 0;
   return static_cast<uint64_t>(tp.tv_sec) * 1000000ULL +
          static_cast<uint64_t>(tp.tv_nsec) / 1000ULL;
 }
@@ -259,6 +273,7 @@ class Logger {
   void trace(
       detail::non_deducible<detail::loc_fmt_str<Args...>> lf,
       Args&&... args) {
+    if (!is_enabled(level::trace)) return;
     log_(level::trace, lf.file, lf.line, lf.func,
          detail::do_format(lf.fmt, std::forward<Args>(args)...));
   }
@@ -267,6 +282,7 @@ class Logger {
   void debug(
       detail::non_deducible<detail::loc_fmt_str<Args...>> lf,
       Args&&... args) {
+    if (!is_enabled(level::debug)) return;
     log_(level::debug, lf.file, lf.line, lf.func,
          detail::do_format(lf.fmt, std::forward<Args>(args)...));
   }
@@ -275,6 +291,7 @@ class Logger {
   void info(
       detail::non_deducible<detail::loc_fmt_str<Args...>> lf,
       Args&&... args) {
+    if (!is_enabled(level::info)) return;
     log_(level::info, lf.file, lf.line, lf.func,
          detail::do_format(lf.fmt, std::forward<Args>(args)...));
   }
@@ -283,6 +300,7 @@ class Logger {
   void warn(
       detail::non_deducible<detail::loc_fmt_str<Args...>> lf,
       Args&&... args) {
+    if (!is_enabled(level::warn)) return;
     log_(level::warn, lf.file, lf.line, lf.func,
          detail::do_format(lf.fmt, std::forward<Args>(args)...));
   }
@@ -291,6 +309,7 @@ class Logger {
   void error(
       detail::non_deducible<detail::loc_fmt_str<Args...>> lf,
       Args&&... args) {
+    if (!is_enabled(level::error)) return;
     log_(level::error, lf.file, lf.line, lf.func,
          detail::do_format(lf.fmt, std::forward<Args>(args)...));
   }
@@ -299,6 +318,7 @@ class Logger {
   void fatal(
       detail::non_deducible<detail::loc_fmt_str<Args...>> lf,
       Args&&... args) {
+    if (!is_enabled(level::fatal)) return;
     log_(level::fatal, lf.file, lf.line, lf.func,
          detail::do_format(lf.fmt, std::forward<Args>(args)...));
   }
@@ -325,8 +345,10 @@ class Logger {
   std::atomic<uint32_t> log_num_{1};
 
   bool is_enabled(level lvl) const noexcept {
+    const int li = static_cast<int>(lvl);
     return output_enabled_ && output_cb_ &&
-           static_cast<int>(lvl) >= static_cast<int>(level_);
+           li >= 0 && li < static_cast<int>(level::off) &&
+           li >= static_cast<int>(level_);
   }
 
   void write_(const char* s) noexcept {
