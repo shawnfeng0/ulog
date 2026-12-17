@@ -12,20 +12,12 @@ endif ()
 option(ULOG_BUILD_EXAMPLES "Build examples" OFF)
 option(ULOG_BUILD_TESTS "Build tests" OFF)
 option(ULOG_BUILD_TOOLS "Build tools" ${ULOG_TOP_LEVEL})
-option(ULOG_BUILD_FMT "Build C++ {fmt}/std::format frontend target" ${ULOG_TOP_LEVEL})
+option(ULOG_BUILD_C_BRIDGE "Build optional thin extern \"C\" bridge target (ulog_c)" ON)
+option(ULOG_BUILD_FMT "Compatibility option (C++17 core is always built)" ON)
 option(ULOG_BUILD_ASYNC "Build C++ async sink target (requires zeroring)" ${ULOG_TOP_LEVEL})
 option(ULOG_INSTALL "Generate CMake install rules for ulog" ${ULOG_TOP_LEVEL})
 
-set(_ulog_need_cxx OFF)
-if (ULOG_BUILD_FMT OR ULOG_BUILD_ASYNC OR ULOG_BUILD_TOOLS OR ULOG_BUILD_TESTS OR ULOG_BUILD_EXAMPLES)
-    set(_ulog_need_cxx ON)
-endif ()
-
-if (_ulog_need_cxx)
-    project(ulog VERSION 0.6.2 LANGUAGES C CXX)
-else ()
-    project(ulog VERSION 0.6.2 LANGUAGES C)
-endif ()
+project(ulog VERSION 0.6.2 LANGUAGES C CXX)
 
 if (ULOG_TOP_LEVEL)
     if (NOT DEFINED CMAKE_C_STANDARD)
@@ -34,13 +26,11 @@ if (ULOG_TOP_LEVEL)
     set(CMAKE_C_STANDARD_REQUIRED ON)
     set(CMAKE_C_EXTENSIONS OFF)
 
-    if (_ulog_need_cxx)
-        if (NOT DEFINED CMAKE_CXX_STANDARD)
-            set(CMAKE_CXX_STANDARD 17)
-        endif ()
-        set(CMAKE_CXX_STANDARD_REQUIRED ON)
-        set(CMAKE_CXX_EXTENSIONS OFF)
+    if (NOT DEFINED CMAKE_CXX_STANDARD)
+        set(CMAKE_CXX_STANDARD 17)
     endif ()
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
 endif ()
 
 # Generate git version info
@@ -60,15 +50,39 @@ endfunction()
 
 include(GNUInstallDirs)
 
-# ulog library (pure C11 core, no external dependencies)
-add_library(ulog src/ulog.c)
+# Format dependency for the C++17 core (std::format in C++20+, system {fmt}, or fetched {fmt})
+include(cmake/fmt.cmake)
+
+# ulog: single C++17 header-only core target
+add_library(ulog INTERFACE)
 add_library(ulog::ulog ALIAS ulog)
-target_compile_features(ulog PUBLIC c_std_11)
-target_include_directories(ulog PUBLIC
+target_compile_features(ulog INTERFACE cxx_std_17)
+target_include_directories(ulog INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-ulog_set_warnings(ulog)
+target_link_libraries(ulog INTERFACE ulog_fmt_dep)
+target_compile_definitions(ulog INTERFACE ULOG_FMT_AVAILABLE=1)
+
+# ulog_fmt: compatibility alias for ulog::ulog
+add_library(ulog_fmt INTERFACE)
+add_library(ulog::fmt ALIAS ulog_fmt)
+set_target_properties(ulog_fmt PROPERTIES EXPORT_NAME fmt)
+target_link_libraries(ulog_fmt INTERFACE ulog)
+
+# ulog_c: optional thin extern "C" bridge forwarding to ulog::get_default_logger()
+if (ULOG_BUILD_C_BRIDGE OR ULOG_BUILD_TESTS)
+    add_library(ulog_c src/ulog_c.cc)
+    add_library(ulog::c ALIAS ulog_c)
+    set_target_properties(ulog_c PROPERTIES EXPORT_NAME c)
+    target_compile_features(ulog_c PRIVATE cxx_std_17)
+    target_include_directories(ulog_c PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+    target_link_libraries(ulog_c PRIVATE ulog)
+    ulog_set_warnings(ulog_c)
+endif ()
 
 # ulog_async: C++ async sink wrapper backed by zeroring
 if (ULOG_BUILD_ASYNC OR ULOG_BUILD_TOOLS OR ULOG_BUILD_TESTS OR ULOG_BUILD_EXAMPLES)
@@ -92,21 +106,6 @@ if (ULOG_BUILD_TOOLS OR ULOG_BUILD_TESTS)
     include(cmake/lz4.cmake)
 endif ()
 
-# ulog_fmt: header-only C++ frontend with {fmt}-style format strings
-if (ULOG_BUILD_FMT OR ULOG_BUILD_TESTS)
-    include(cmake/fmt.cmake)
-    add_library(ulog_fmt INTERFACE)
-    add_library(ulog::fmt ALIAS ulog_fmt)
-    set_target_properties(ulog_fmt PROPERTIES EXPORT_NAME fmt)
-    target_compile_features(ulog_fmt INTERFACE cxx_std_17)
-    target_include_directories(ulog_fmt INTERFACE
-            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-    )
-    target_link_libraries(ulog_fmt INTERFACE ulog ulog_fmt_dep)
-    target_compile_definitions(ulog_fmt INTERFACE ULOG_FMT_AVAILABLE=1)
-endif ()
-
 if (ULOG_BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif ()
@@ -128,70 +127,71 @@ if (ULOG_INSTALL)
     set(ULOG_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/ulog" CACHE PATH
             "Installation directory for CMake package config files")
 
-    set(_ulog_export_targets ulog)
-    set(ULOG_EXPORT_FMT FALSE)
     set(ULOG_EXPORT_FMT_SYSTEM FALSE)
     set(ULOG_EXPORT_ASYNC FALSE)
 
-    if (TARGET ulog_fmt AND NOT ULOG_FMT_BACKEND STREQUAL "FETCHED")
-        set(ULOG_EXPORT_FMT TRUE)
+    if (ULOG_FMT_BACKEND STREQUAL "FETCHED")
+        message(STATUS "ulog: skipping CMake library/package export because {fmt} was fetched via FetchContent")
+    else ()
+        set(_ulog_export_targets ulog ulog_fmt ulog_fmt_dep)
         if (ULOG_FMT_BACKEND STREQUAL "SYSTEM")
             set(ULOG_EXPORT_FMT_SYSTEM TRUE)
         endif ()
-        list(APPEND _ulog_export_targets ulog_fmt ulog_fmt_dep)
+        if (TARGET ulog_c)
+            list(APPEND _ulog_export_targets ulog_c)
+        endif ()
+        if (TARGET ulog_async AND ULOG_ZERORING_IMPORTED)
+            set(ULOG_EXPORT_ASYNC TRUE)
+            list(APPEND _ulog_export_targets ulog_async)
+        endif ()
+
+        install(TARGETS ${_ulog_export_targets}
+                EXPORT ulogTargets
+                ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+                LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+                RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        )
+
+        install(EXPORT ulogTargets
+                FILE ulogTargets.cmake
+                NAMESPACE ulog::
+                DESTINATION "${ULOG_INSTALL_CMAKEDIR}"
+        )
+
+        configure_package_config_file(
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ulogConfig.cmake.in"
+                "${CMAKE_CURRENT_BINARY_DIR}/ulogConfig.cmake"
+                INSTALL_DESTINATION "${ULOG_INSTALL_CMAKEDIR}"
+        )
+
+        write_basic_package_version_file(
+                "${CMAKE_CURRENT_BINARY_DIR}/ulogConfigVersion.cmake"
+                VERSION ${PROJECT_VERSION}
+                COMPATIBILITY SameMinorVersion
+        )
+
+        install(FILES
+                "${CMAKE_CURRENT_BINARY_DIR}/ulogConfig.cmake"
+                "${CMAKE_CURRENT_BINARY_DIR}/ulogConfigVersion.cmake"
+                DESTINATION "${ULOG_INSTALL_CMAKEDIR}"
+        )
+
+        set(_ulog_hdr_excludes
+                PATTERN "file_writer_deflate.h" EXCLUDE
+                PATTERN "file_writer_lz4.h" EXCLUDE
+                PATTERN "file_writer_zstd.h" EXCLUDE)
+        if (NOT TARGET ulog_c)
+            list(APPEND _ulog_hdr_excludes PATTERN "ulog_c.h" EXCLUDE)
+        endif ()
+        if (NOT ULOG_EXPORT_ASYNC)
+            list(APPEND _ulog_hdr_excludes PATTERN "sink_async_wrapper.h" EXCLUDE)
+        endif ()
+        install(DIRECTORY include/ulog
+                DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+                FILES_MATCHING PATTERN "*.h" ${_ulog_hdr_excludes}
+        )
+        unset(_ulog_hdr_excludes)
     endif ()
-
-    if (TARGET ulog_async AND ULOG_ZERORING_IMPORTED)
-        set(ULOG_EXPORT_ASYNC TRUE)
-        list(APPEND _ulog_export_targets ulog_async)
-    endif ()
-
-    install(TARGETS ${_ulog_export_targets}
-            EXPORT ulogTargets
-            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-    )
-
-    install(EXPORT ulogTargets
-            FILE ulogTargets.cmake
-            NAMESPACE ulog::
-            DESTINATION "${ULOG_INSTALL_CMAKEDIR}"
-    )
-
-    configure_package_config_file(
-            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ulogConfig.cmake.in"
-            "${CMAKE_CURRENT_BINARY_DIR}/ulogConfig.cmake"
-            INSTALL_DESTINATION "${ULOG_INSTALL_CMAKEDIR}"
-    )
-
-    write_basic_package_version_file(
-            "${CMAKE_CURRENT_BINARY_DIR}/ulogConfigVersion.cmake"
-            VERSION ${PROJECT_VERSION}
-            COMPATIBILITY SameMinorVersion
-    )
-
-    install(FILES
-            "${CMAKE_CURRENT_BINARY_DIR}/ulogConfig.cmake"
-            "${CMAKE_CURRENT_BINARY_DIR}/ulogConfigVersion.cmake"
-            DESTINATION "${ULOG_INSTALL_CMAKEDIR}"
-    )
-
-    set(_ulog_hdr_excludes
-            PATTERN "file_writer_deflate.h" EXCLUDE
-            PATTERN "file_writer_lz4.h" EXCLUDE
-            PATTERN "file_writer_zstd.h" EXCLUDE)
-    if (NOT ULOG_EXPORT_FMT)
-        list(APPEND _ulog_hdr_excludes PATTERN "ulog_fmt.h" EXCLUDE)
-    endif ()
-    if (NOT ULOG_EXPORT_ASYNC)
-        list(APPEND _ulog_hdr_excludes PATTERN "sink_async_wrapper.h" EXCLUDE)
-    endif ()
-    install(DIRECTORY include/ulog
-            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-            FILES_MATCHING PATTERN "*.h" ${_ulog_hdr_excludes}
-    )
-    unset(_ulog_hdr_excludes)
 
     if (ULOG_BUILD_TOOLS)
         install(TARGETS logroller
