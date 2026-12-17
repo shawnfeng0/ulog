@@ -1,8 +1,8 @@
 #pragma once
 #include <zlib.h>
 
-#include <cassert>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -66,12 +66,15 @@ class FileWriterDeflate final : public FileWriterBase {
   size_t MemoryUsage() const { return out_buffer_.capacity() + (init_ok_ ? deflate_mem_ : 0); }
 
   ~FileWriterDeflate() override {
-    FileWriterDeflate::Close();
+    if (is_open_) {
+      (void)FileWriterDeflate::Close();
+    }
     if (init_ok_) deflateEnd(&strm_);
   }
 
   Status Open(const std::string& filename, const bool truncate, const size_t limit) override {
     if (!init_ok_) return Status::Corruption("Error creating deflate stream");
+    if (is_open_) return Status::Corruption("File already opened!", filename);
 
     if (!create_dir(dir_name(filename))) {
       return Status::Corruption("Error creating directory", filename);
@@ -81,67 +84,122 @@ class FileWriterDeflate final : public FileWriterBase {
       return status;
     }
 
-    deflateReset(&strm_);
+    if (deflateReset(&strm_) != Z_OK) {
+      (void)file_->Close();
+      return Status::Corruption("Error resetting deflate stream");
+    }
     frame_in_ = 0;
     out_pos_ = 0;
+    frame_start_pos_ = file_->TellP();
     config_file_limit_size_ = limit;
+    is_open_ = true;
+    faulted_ = false;
     return Status::OK();
   }
 
   Status Write(const void* data, const size_t length) override {
+    if (!is_open_) return Status::Corruption("Not opened");
+    if (faulted_) return Status::IOError("Writer is in faulted state");
+    if (length == 0) return Status::OK();
     // Zlib/LZ4 APIs take 32-bit sizes; reject absurdly large single writes instead of truncating.
-    if (length > (size_t{1} << 30)) return Status::InvalidArgument("write too large", std::to_string(length));
-    if (file_->TellP() + deflateBound(&strm_, frame_in_ + length) + kSlack > config_file_limit_size_) {
-      return Status::Full();
+    if (length > kMaxChunk) return Status::InvalidArgument("write too large", std::to_string(length));
+
+    const bool exceeds = (frame_in_ > kMaxChunk - length) || ExceedsBound(frame_start_pos_, frame_in_ + length);
+    if (exceeds) {
+      if (frame_in_ > 0) {
+        if (const auto status = Compress(nullptr, 0, Z_FINISH); !status) {
+          return status;
+        }
+        frame_in_ = 0;
+        frame_start_pos_ = file_->TellP();
+        if (ExceedsBound(frame_start_pos_, length)) {
+          return Status::Full();
+        }
+      } else {
+        return Status::Full();
+      }
     }
 
     const bool end = frame_in_ + length >= config_max_frame_in_;
-    if (length == 0 && !end) return Status::OK();
-
     if (const auto status = Compress(data, length, end ? Z_FINISH : Z_NO_FLUSH); !status) {
       return status;
     }
-    frame_in_ = end ? 0 : frame_in_ + length;
+    if (end) {
+      frame_in_ = 0;
+      frame_start_pos_ = file_->TellP();
+    } else {
+      frame_in_ += length;
+    }
     return Status::OK();
   }
 
   Status Flush() override {
+    if (!is_open_) return Status::Corruption("Not opened");
+    if (faulted_) return Status::IOError("Writer is in faulted state");
+
     if (frame_in_ > 0) {
       if (const auto status = Compress(nullptr, 0, Z_FINISH); !status) {
         return status;
       }
       frame_in_ = 0;
+      frame_start_pos_ = file_->TellP();
     }
 
     return file_->Flush();
   }
 
   Status Close() override {
-    auto f_result = Flush();
-    auto c_result = file_->Close();
+    if (!is_open_) return Status::Corruption("Not opened");
 
-    return std::move(f_result.ok() ? c_result : f_result);
+    Status f_result = faulted_ ? Status::OK() : Flush();
+    Status c_result = file_->Close();
+    is_open_ = false;
+    return f_result.ok() ? c_result : f_result;
   }
 
   size_t TellP() override { return file_->TellP(); }
 
  private:
   static constexpr size_t kSlack = 32;
+  static constexpr size_t kMaxChunk = size_t{1} << 30;
+
+  bool ExceedsLimit(const size_t base, const size_t need) const {
+    return config_file_limit_size_ != kNoLimit &&
+           (need > config_file_limit_size_ || base > config_file_limit_size_ - need);
+  }
+
+  bool ExceedsBound(const size_t base, const size_t input_len) {
+    if (config_file_limit_size_ == kNoLimit) return false;
+    if (input_len > kMaxChunk) return true;
+    const size_t bound = static_cast<size_t>(deflateBound(&strm_, static_cast<uLong>(input_len)));
+    if (bound > std::numeric_limits<size_t>::max() - kSlack) return true;
+    return ExceedsLimit(base, bound + kSlack);
+  }
 
   Status Compress(const void* data, const size_t length, const int flush) {
     strm_.next_in = static_cast<Bytef*>(const_cast<void*>(data));
     strm_.avail_in = static_cast<uInt>(length);
     while (true) {
+      const size_t prev_out = out_pos_;
       strm_.next_out = out_buffer_.data() + out_pos_;
       strm_.avail_out = static_cast<uInt>(out_buffer_.size() - out_pos_);
       const int ret = deflate(&strm_, flush);
-      if (ret == Z_STREAM_ERROR) return Status::Corruption("deflate stream error");
+      if (ret != Z_OK && ret != Z_STREAM_END && ret != Z_BUF_ERROR) {
+        faulted_ = true;
+        return Status::Corruption("deflate error", std::to_string(ret));
+      }
       out_pos_ = out_buffer_.size() - strm_.avail_out;
+      if (ret == Z_BUF_ERROR && out_pos_ == prev_out && out_pos_ < out_buffer_.size()) {
+        if (strm_.avail_in == 0 && flush != Z_FINISH) break;
+        faulted_ = true;
+        return Status::Corruption("deflate stalled");
+      }
 
       const bool done = (flush == Z_FINISH) ? (ret == Z_STREAM_END) : (strm_.avail_in == 0 && strm_.avail_out > 0);
       if (out_pos_ == out_buffer_.size() || (flush == Z_FINISH && done)) {
         if (out_pos_ > 0) {
           if (const auto status = file_->Write(out_buffer_.data(), out_pos_); !status) {
+            faulted_ = true;
             return status;
           }
           out_pos_ = 0;
@@ -151,7 +209,10 @@ class FileWriterDeflate final : public FileWriterBase {
     }
 
     if (flush == Z_FINISH) {
-      deflateReset(&strm_);  // start the next gzip member, keeps allocated memory
+      if (deflateReset(&strm_) != Z_OK) {  // start the next gzip member, keeps allocated memory
+        faulted_ = true;
+        return Status::Corruption("deflate reset error");
+      }
     }
     return Status::OK();
   }
@@ -162,8 +223,11 @@ class FileWriterDeflate final : public FileWriterBase {
   std::unique_ptr<FileWriterBase> file_;
   z_stream strm_{};
   bool init_ok_ = false;
+  bool is_open_ = false;
+  bool faulted_ = false;
   size_t deflate_mem_ = 0;
   size_t frame_in_{0};
+  size_t frame_start_pos_{0};
   size_t out_pos_{0};
   std::vector<uint8_t> out_buffer_;
 };

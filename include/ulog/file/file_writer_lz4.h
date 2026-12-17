@@ -2,9 +2,9 @@
 #include <lz4.h>
 
 #include <algorithm>
-#include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -65,22 +65,28 @@ class FileWriterLz4 final : public FileWriterBase {
     in_.resize(block_size_);
     const size_t min_out =
         sizeof(kFrameHeader) + 4 + static_cast<size_t>(LZ4_compressBound(static_cast<int>(block_size_))) + kEndMarkSize;
-    out_.resize(std::max(opt.out_buffer_size, min_out));
+    const size_t req_out = std::min<size_t>(opt.out_buffer_size, 64u << 20);
+    out_.resize(std::max(req_out, min_out));
     hist_.resize(history_size_);
   }
 
   ~FileWriterLz4() override {
-    FileWriterLz4::Close();
-    LZ4_freeStream(stream_);
+    if (is_open_) {
+      (void)FileWriterLz4::Close();
+    }
+    if (stream_) {
+      LZ4_freeStream(stream_);
+    }
   }
 
   /// Memory held by the compressor (bytes): stream state + buffers.
   size_t MemoryUsage() const {
-    return sizeof(LZ4_stream_t) + in_.capacity() + out_.capacity() + hist_.capacity();
+    return (stream_ ? sizeof(LZ4_stream_t) : 0) + in_.capacity() + out_.capacity() + hist_.capacity();
   }
 
   Status Open(const std::string& filename, const bool truncate, const size_t limit) override {
     if (stream_ == nullptr) return Status::Corruption("Error creating lz4 stream");
+    if (is_open_) return Status::Corruption("File already opened!", filename);
 
     if (!create_dir(dir_name(filename))) {
       return Status::Corruption("Error creating directory", filename);
@@ -95,14 +101,30 @@ class FileWriterLz4 final : public FileWriterBase {
     out_pos_ = 0;
     frame_open_ = false;
     config_file_limit_size_ = limit;
+    is_open_ = true;
+    faulted_ = false;
     return Status::OK();
   }
 
   Status Write(const void* data, size_t length) override {
+    if (!is_open_) return Status::Corruption("Not opened");
+    if (faulted_) return Status::IOError("Writer is in faulted state");
+    if (length == 0) return Status::OK();
     // Zlib/LZ4 APIs take 32-bit sizes; reject absurdly large single writes instead of truncating.
-    if (length > (size_t{1} << 30)) return Status::InvalidArgument("write too large", std::to_string(length));
-    if (file_->TellP() + WorstCaseSize(length) > config_file_limit_size_) {
-      return Status::Full();
+    if (length > kMaxWrite) return Status::InvalidArgument("write too large", std::to_string(length));
+
+    if (ExceedsLimit(file_->TellP(), WorstCaseSize(length))) {
+      if (pending_ > 0 || frame_open_) {
+        if (pending_ > 0) {
+          if (const auto status = CompressBlock(); !status) return status;
+        }
+        if (const auto status = EndFrame(); !status) return status;
+        if (ExceedsLimit(file_->TellP(), WorstCaseSize(length))) {
+          return Status::Full();
+        }
+      } else {
+        return Status::Full();
+      }
     }
 
     auto p = static_cast<const uint8_t*>(data);
@@ -120,6 +142,9 @@ class FileWriterLz4 final : public FileWriterBase {
   }
 
   Status Flush() override {
+    if (!is_open_) return Status::Corruption("Not opened");
+    if (faulted_) return Status::IOError("Writer is in faulted state");
+
     if (pending_ > 0) {
       if (const auto status = CompressBlock(); !status) return status;
     }
@@ -130,10 +155,12 @@ class FileWriterLz4 final : public FileWriterBase {
   }
 
   Status Close() override {
-    auto f_result = Flush();
-    auto c_result = file_->Close();
+    if (!is_open_) return Status::Corruption("Not opened");
 
-    return std::move(f_result.ok() ? c_result : f_result);
+    Status f_result = faulted_ ? Status::OK() : Flush();
+    Status c_result = file_->Close();
+    is_open_ = false;
+    return f_result.ok() ? c_result : f_result;
   }
 
   size_t TellP() override { return file_->TellP(); }
@@ -143,16 +170,23 @@ class FileWriterLz4 final : public FileWriterBase {
   static constexpr uint8_t kFrameHeader[7] = {0x04, 0x22, 0x4d, 0x18, 0x40, 0x40, 0xc0};
   static constexpr size_t kEndMarkSize = 4;
   static constexpr size_t kSlack = 16;
+  static constexpr size_t kMaxWrite = size_t{1} << 30;
 
   static size_t Clamp(const size_t v, const size_t lo, const size_t hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  bool ExceedsLimit(const size_t base, const size_t need) const {
+    return config_file_limit_size_ != kNoLimit &&
+           (need > config_file_limit_size_ || base > config_file_limit_size_ - need);
+  }
 
   // Upper bound of what the file could grow by if `length` more bytes were written and the frame was ended.
   size_t WorstCaseSize(const size_t length) const {
     const size_t total = pending_ + length;
     const size_t blocks = total / block_size_ + 1;
     // Per block worst-case overhead: 4B block header + 16B compressBound slack + 11B frame restart (7B hdr + 4B mark).
-    return out_pos_ + sizeof(kFrameHeader) + static_cast<size_t>(LZ4_compressBound(static_cast<int>(total))) +
-           32 * blocks + kEndMarkSize + kSlack;
+    const int bound = LZ4_compressBound(static_cast<int>(total));
+    if (bound <= 0) return std::numeric_limits<size_t>::max();
+    return out_pos_ + sizeof(kFrameHeader) + static_cast<size_t>(bound) + 32 * blocks + kEndMarkSize + kSlack;
   }
 
   static void PutLe32(uint8_t* dst, const uint32_t v) {
@@ -164,7 +198,10 @@ class FileWriterLz4 final : public FileWriterBase {
 
   Status FlushOut() {
     if (out_pos_ == 0) return Status::OK();
-    if (const auto status = file_->Write(out_.data(), out_pos_); !status) return status;
+    if (const auto status = file_->Write(out_.data(), out_pos_); !status) {
+      faulted_ = true;
+      return status;
+    }
     out_pos_ = 0;
     return Status::OK();
   }
@@ -217,7 +254,10 @@ class FileWriterLz4 final : public FileWriterBase {
         LZ4_saveDict(stream_, reinterpret_cast<char*>(hist_.data()), static_cast<int>(history_size_));
       }
     }
-    if (r <= 0) return Status::Corruption("lz4 compress error");
+    if (r <= 0) {
+      faulted_ = true;
+      return Status::Corruption("lz4 compress error");
+    }
 
     PutLe32(out_.data() + out_pos_, static_cast<uint32_t>(r));
     out_pos_ += 4 + static_cast<size_t>(r);
@@ -241,6 +281,8 @@ class FileWriterLz4 final : public FileWriterBase {
   size_t frame_in_{0};
   size_t out_pos_{0};
   bool frame_open_ = false;
+  bool is_open_ = false;
+  bool faulted_ = false;
 };
 
 }  // namespace ulog::file
