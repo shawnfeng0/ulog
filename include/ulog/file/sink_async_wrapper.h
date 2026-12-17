@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <exception>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,12 @@ template <typename OptionsT>
 struct HasCapacityBytes<OptionsT, std::void_t<decltype(std::declval<OptionsT&>().capacity_bytes)>> : std::true_type {};
 
 template <typename OptionsT, typename = void>
+struct HasShardCapacity : std::false_type {};
+
+template <typename OptionsT>
+struct HasShardCapacity<OptionsT, std::void_t<decltype(std::declval<OptionsT&>().shard_capacity)>> : std::true_type {};
+
+template <typename OptionsT, typename = void>
 struct HasEnableShrinkOnCommit : std::false_type {};
 
 template <typename OptionsT>
@@ -45,6 +52,8 @@ std::shared_ptr<Queue> CreateRingWithCapacity(size_t fifo_size, size_t notify_wa
   typename Queue::Options opt{};
   if constexpr (HasCapacityBytes<typename Queue::Options>::value) {
     opt.capacity_bytes = fifo_size;
+  } else if constexpr (HasShardCapacity<typename Queue::Options>::value) {
+    opt.shard_capacity = fifo_size;
   } else {
     opt.capacity = fifo_size;
   }
@@ -91,50 +100,37 @@ class SinkAsyncWrapper final : public SinkBase {
     (sinks_.emplace_back(std::forward<Args>(args)), ...);
 
     auto async_thread_function = [max_flush_period, this] {
-      auto last_flush_time = std::chrono::steady_clock::now();
-      bool need_wait_flush = false;
-      uint64_t handled_flush_seq = 0u;
-      typename Queue::Consumer reader(umq_);
+      try {
+        auto last_flush_time = std::chrono::steady_clock::now();
+        bool need_wait_flush = false;
+        uint64_t handled_flush_seq = 0u;
+        typename Queue::Consumer reader(umq_);
 
-      auto drain_batch = [&](auto& batch) {
-        bool wrote_any = false;
-        while (const auto chunk = batch.next()) {
-          if (chunk.size > 0u) {
-            wrote_any = true;
-            auto status = SinkAll(chunk.data, chunk.size);
-            if (!status) {
-              ULOG_ERROR("Failed to sink: %s", status.ToString().c_str());
+        auto drain_batch = [&](auto& batch) {
+          bool wrote_any = false;
+          while (const auto chunk = batch.next()) {
+            if (chunk.size > 0u) {
+              wrote_any = true;
+              auto status = SinkAll(chunk.data, chunk.size);
+              if (!status) {
+                ULOG_ERROR("Failed to sink: %s", status.ToString().c_str());
+              }
             }
           }
-        }
-        batch.release();
-        return wrote_any;
-      };
+          batch.release();
+          return wrote_any;
+        };
 
-      auto wake_pred = [&]() noexcept {
-        return flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq ||
-               should_exit_.load(std::memory_order_acquire);
-      };
+        auto wake_pred = [&]() noexcept {
+          return flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq ||
+                 should_exit_.load(std::memory_order_acquire);
+        };
 
-      while (!should_exit_.load(std::memory_order_acquire)) {
-        bool flush_now = false;
-        uint64_t flushed_seq = 0u;
-        bool wrote_any = false;
+        while (!should_exit_.load(std::memory_order_acquire)) {
+          bool flush_now = false;
+          uint64_t flushed_seq = 0u;
+          bool wrote_any = false;
 
-        if (flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq) {
-          flush_now = true;
-          flushed_seq = flush_req_seq_.load(std::memory_order_acquire);
-          handled_flush_seq = flushed_seq;
-          while (auto batch = reader.try_read()) {
-            wrote_any |= drain_batch(batch);
-          }
-        } else {
-          const auto wait_time =
-              need_wait_flush ? std::chrono::duration_cast<std::chrono::nanoseconds>(max_flush_period)
-                              : std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::hours(24));
-          if (auto batch = reader.pop_batch_for(wait_time, wake_pred)) {
-            wrote_any |= drain_batch(batch);
-          }
           if (flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq) {
             flush_now = true;
             flushed_seq = flush_req_seq_.load(std::memory_order_acquire);
@@ -142,45 +138,68 @@ class SinkAsyncWrapper final : public SinkBase {
             while (auto batch = reader.try_read()) {
               wrote_any |= drain_batch(batch);
             }
-          }
-        }
-
-        if (wrote_any) {
-          need_wait_flush = true;
-        }
-
-        const auto cur_time = std::chrono::steady_clock::now();
-        if (flush_now || (need_wait_flush && cur_time - last_flush_time >= max_flush_period)) {
-          auto status = FlushAllSink();
-          if (!status) {
-            ULOG_ERROR("Failed to flush file: %s", status.ToString().c_str());
           } else {
-            last_flush_time = cur_time;
-            need_wait_flush = false;
-          }
-          if (flush_now) {
-            std::lock_guard<std::mutex> lk(flush_mtx_);
-            last_flush_status_ = std::move(status);
-          }
-        }
-
-        if (flush_now) {
-          {
-            std::lock_guard<std::mutex> lk(flush_mtx_);
-            if (flushed_seq > flush_done_seq_.load(std::memory_order_relaxed)) {
-              flush_done_seq_.store(flushed_seq, std::memory_order_release);
+            const auto wait_time =
+                need_wait_flush ? std::chrono::duration_cast<std::chrono::nanoseconds>(max_flush_period)
+                                : std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::hours(24));
+            if (auto batch = reader.pop_batch_for(wait_time, wake_pred)) {
+              wrote_any |= drain_batch(batch);
+            }
+            if (flush_req_seq_.load(std::memory_order_acquire) > handled_flush_seq) {
+              flush_now = true;
+              flushed_seq = flush_req_seq_.load(std::memory_order_acquire);
+              handled_flush_seq = flushed_seq;
+              while (auto batch = reader.try_read()) {
+                wrote_any |= drain_batch(batch);
+              }
             }
           }
-          flush_cv_.notify_all();
-        }
-      }
 
-      // Final drain and flush on shutdown.
-      while (auto batch = reader.try_read()) {
-        (void)drain_batch(batch);
-      }
-      if (auto status = FlushAllSink(); !status) {
-        ULOG_ERROR("Failed to flush file on exit: %s", status.ToString().c_str());
+          if (wrote_any) {
+            need_wait_flush = true;
+          }
+
+          const auto cur_time = std::chrono::steady_clock::now();
+          if (flush_now || (need_wait_flush && cur_time - last_flush_time >= max_flush_period)) {
+            last_flush_time = cur_time;  // back off even on error so failing Flush() cannot spin at 100% CPU
+            auto status = FlushAllSink();
+            if (!status) {
+              ULOG_ERROR("Failed to flush file: %s", status.ToString().c_str());
+            } else {
+              need_wait_flush = false;
+            }
+            if (flush_now) {
+              std::lock_guard<std::mutex> lk(flush_mtx_);
+              last_flush_status_ = std::move(status);
+            }
+          }
+
+          if (flush_now) {
+            {
+              std::lock_guard<std::mutex> lk(flush_mtx_);
+              if (flushed_seq > flush_done_seq_.load(std::memory_order_relaxed)) {
+                flush_done_seq_.store(flushed_seq, std::memory_order_release);
+              }
+            }
+            flush_cv_.notify_all();
+          }
+        }
+
+        // Final drain and flush on shutdown.
+        while (auto batch = reader.try_read()) {
+          (void)drain_batch(batch);
+        }
+        if (auto status = FlushAllSink(); !status) {
+          ULOG_ERROR("Failed to flush file on exit: %s", status.ToString().c_str());
+        }
+      } catch (const std::exception& e) {
+        ULOG_ERROR("Async sink thread exception: %s", e.what());
+        std::lock_guard<std::mutex> lk(flush_mtx_);
+        last_flush_status_ = Status::IOError("Async sink thread exception", e.what());
+      } catch (...) {
+        ULOG_ERROR("Async sink thread unknown exception");
+        std::lock_guard<std::mutex> lk(flush_mtx_);
+        last_flush_status_ = Status::IOError("Async sink thread unknown exception");
       }
       {
         std::lock_guard<std::mutex> lk(flush_mtx_);
@@ -195,9 +214,10 @@ class SinkAsyncWrapper final : public SinkBase {
   SinkAsyncWrapper& operator=(const SinkAsyncWrapper&) = delete;
 
   ~SinkAsyncWrapper() override {
+    umq_->close();
     (void)umq_->flush(std::chrono::seconds(5));
     should_exit_.store(true, std::memory_order_release);
-    umq_->close();
+    umq_->notify_consumers();
     if (async_thread_ && async_thread_->joinable()) async_thread_->join();
   }
 
@@ -216,12 +236,16 @@ class SinkAsyncWrapper final : public SinkBase {
 
   Status SinkIt(const void* data, const size_t len, std::chrono::milliseconds timeout) override {
     if (len == 0u) return Status::OK();
+    if (data == nullptr) return Status::InvalidArgument("Null data");
+    if (umq_->is_closed()) return Status::IOError("Async sink is closed");
     typename Queue::Producer writer(*umq_);
     return writer.write_bytes_for(data, len, timeout) ? Status::OK() : Status::Full();
   }
 
   Status SinkIt(const void* data, const size_t len) override {
     if (len == 0u) return Status::OK();
+    if (data == nullptr) return Status::InvalidArgument("Null data");
+    if (umq_->is_closed()) return Status::IOError("Async sink is closed");
     typename Queue::Producer writer(*umq_);
     return writer.try_write_bytes(data, len) ? Status::OK() : Status::Full();
   }
@@ -232,10 +256,11 @@ class SinkAsyncWrapper final : public SinkBase {
     for (auto sink = sinks_.begin(); sink != sinks_.end();) {
       if (const auto status = (*sink)->SinkIt(data, len); !status) {
         if (status.IsFull()) {
+          (void)(*sink)->Flush();
           sink = sinks_.erase(sink);
           continue;
         }
-        result = status;
+        if (result.ok()) result = status;
       }
 
       ++sink;

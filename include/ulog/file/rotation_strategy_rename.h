@@ -28,7 +28,9 @@ class RotationStrategyRename final : public RotationStrategyBase {
       if (!path_exists(src)) {
         continue;
       }
-      RenameFile(src, get_filename(i));
+      if (!RenameFile(src, get_filename(i))) {
+        return Status::IOError("Failed to rename file", src);
+      }
     }
 
     // Try to clear the files that were previously configured too much
@@ -39,6 +41,7 @@ class RotationStrategyRename final : public RotationStrategyBase {
         if (++not_exists == 2) break;
         continue;
       }
+      not_exists = 0;
       std::remove(filename.c_str());
     }
     return Status::OK();

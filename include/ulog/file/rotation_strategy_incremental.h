@@ -32,19 +32,17 @@ class RotationStrategyIncremental final : public RotationStrategyBase {
     ++final_number_;
 
     if (final_number_ >= max_files_) {
-      std::remove(get_filename(final_number_ - max_files_).c_str());
-
-      // Try to clear the files that were previously configured too much
+      // Clear expired files (including when max_files_ was reduced previously).
       size_t not_exists = 0;
-      for (size_t i = final_number_ - max_files_; i != 0; --i) {
-        std::string filename = get_filename(i);
+      for (size_t i = final_number_ - max_files_ + 1; i-- > 0;) {
+        const std::string filename = get_filename(i);
         if (!path_exists(filename)) {
           if (++not_exists == 2) break;
           continue;
         }
+        not_exists = 0;
         std::remove(filename.c_str());
       }
-      std::remove(get_filename(0).c_str());
     }
     return WriteNumberFile(get_number_filename(), final_number_);
   }
@@ -64,21 +62,34 @@ class RotationStrategyIncremental final : public RotationStrategyBase {
       return Status::IOError("Failed to open file: " + filename);
     }
 
-    input_file >> *final_number;
-    input_file.close();
+    size_t val = 0;
+    if (!(input_file >> val)) {
+      *final_number = 0;
+      return Status::Corruption("Invalid number file", filename);
+    }
+    *final_number = val;
     return Status::OK();
   }
 
-  // Directly writes the latest number to the file
+  // Atomically writes the latest number via a temporary file and rename.
   static Status WriteNumberFile(const std::string& filename, const size_t number) {
-    std::ofstream output_file(filename);
-
-    if (!output_file.is_open()) {
-      return Status::IOError("Failed to write number to: " + filename);
+    const std::string tmp = filename + ".tmp";
+    {
+      std::ofstream output_file(tmp, std::ios::binary | std::ios::trunc);
+      if (!output_file.is_open()) {
+        return Status::IOError("Failed to write number to: " + tmp);
+      }
+      output_file << number;
+      output_file.flush();
+      if (!output_file.good()) {
+        std::remove(tmp.c_str());
+        return Status::IOError("Failed to write number to: " + tmp);
+      }
     }
-
-    output_file << number;
-    output_file.close();
+    if (!RenameFile(tmp, filename)) {
+      std::remove(tmp.c_str());
+      return Status::IOError("Failed to update number file", filename);
+    }
     return Status::OK();
   }
 
