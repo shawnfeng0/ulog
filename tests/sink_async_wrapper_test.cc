@@ -12,6 +12,7 @@
 
 #include <zeroring/mpmc_ring.h>
 #include <zeroring/mpsc_ring.h>
+#include <zeroring/sharded_mpsc_ring.h>
 #include <zeroring/spsc_ring.h>
 
 #include "ulog/file/sink_async_wrapper.h"
@@ -141,6 +142,94 @@ TEST(SinkAsyncWrapperTest, OptionalNotifyWatermarkBatchWakeupDrainsCleanly) {
 
   std::lock_guard<std::mutex> lk(state->mtx);
   ASSERT_EQ(state->data.size(), 10u * kMsg.size());
+}
+
+TEST(SinkAsyncWrapperTest, ShardedMpscRingBackendCompilesAndDrains) {
+  auto state = std::make_shared<MemoryCaptureSink::State>();
+  const std::string kMsg = "sharded-mpsc-log-entry\n";
+  constexpr size_t kCount = 32;
+
+  {
+    ulog::file::SinkAsyncWrapper<zeroring::ShardedMpscRing<std::byte>> async_sink(
+        8u * 1024u, std::chrono::milliseconds(20), std::make_unique<MemoryCaptureSink>(state));
+    for (size_t i = 0; i < kCount; ++i) {
+      ASSERT_TRUE(async_sink.SinkIt(kMsg.data(), kMsg.size(), std::chrono::milliseconds(200)).ok());
+    }
+    ASSERT_TRUE(async_sink.Flush().ok());
+  }
+
+  std::lock_guard<std::mutex> lk(state->mtx);
+  ASSERT_EQ(state->data.size(), kCount * kMsg.size());
+}
+
+class FullAfterOneSink final : public ulog::file::SinkBase {
+public:
+  struct State {
+    std::mutex mtx;
+    size_t writes{0};
+    bool saw_full{false};
+    size_t flushes_after_full{0};
+  };
+
+  explicit FullAfterOneSink(std::shared_ptr<State> state) : state_(std::move(state)) {}
+
+  ulog::Status SinkIt(const void*, size_t) override {
+    std::lock_guard<std::mutex> lk(state_->mtx);
+    if (state_->writes == 0) {
+      ++state_->writes;
+      return ulog::Status::OK();
+    }
+    state_->saw_full = true;
+    return ulog::Status::Full();
+  }
+
+  ulog::Status SinkIt(const void* data, size_t len, std::chrono::milliseconds) override {
+    return SinkIt(data, len);
+  }
+
+  ulog::Status Flush() override {
+    std::lock_guard<std::mutex> lk(state_->mtx);
+    if (state_->saw_full) {
+      ++state_->flushes_after_full;
+    }
+    return ulog::Status::OK();
+  }
+
+private:
+  std::shared_ptr<State> state_;
+};
+
+TEST(SinkAsyncWrapperTest, FullSinkIsFlushedBeforeRemovalAndNullDataRejected) {
+  auto full_state = std::make_shared<FullAfterOneSink::State>();
+  auto keep_state = std::make_shared<MemoryCaptureSink::State>();
+
+  {
+    ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>> async_sink(
+        16u * 1024u, std::chrono::milliseconds(20),
+        std::make_unique<FullAfterOneSink>(full_state),
+        std::make_unique<MemoryCaptureSink>(keep_state));
+
+    ASSERT_TRUE(async_sink.SinkIt(nullptr, 4).IsInvalidArgument());
+
+    ASSERT_TRUE(async_sink.SinkIt("first\n", 6, std::chrono::milliseconds(200)).ok());
+    ASSERT_TRUE(async_sink.Flush().ok());
+
+    ASSERT_TRUE(async_sink.SinkIt("second\n", 7, std::chrono::milliseconds(200)).ok());
+    (void)async_sink.Flush();
+
+    ASSERT_TRUE(async_sink.SinkIt("third\n", 6, std::chrono::milliseconds(200)).ok());
+    ASSERT_TRUE(async_sink.Flush().ok());
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(full_state->mtx);
+    ASSERT_EQ(full_state->writes, 1u);
+    ASSERT_EQ(full_state->flushes_after_full, 1u);
+  }
+  {
+    std::lock_guard<std::mutex> lk(keep_state->mtx);
+    ASSERT_EQ(keep_state->data, "first\nsecond\nthird\n");
+  }
 }
 
 }  // namespace

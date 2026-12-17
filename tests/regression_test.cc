@@ -258,4 +258,96 @@ TEST(SinkLimitSizeFileRegression, WritesUpToLimit) {
   ASSERT_EQ(ReadAll(path), "1234567890");
 }
 
+TEST(RotationRegression, RenameAndIncrementalCleanupAndCorruptLatest) {
+  const std::string dir = TempDir() + "/rotation_reg";
+  ASSERT_TRUE(ulog::file::create_dir(dir));
+
+  auto write_file = [](const std::string& p, const std::string& data) {
+    ulog::file::FileWriterUnbufferedIo w;
+    ASSERT_TRUE(w.Open(p, true, ulog::file::FileWriterBase::kNoLimit).ok());
+    ASSERT_TRUE(w.Write(data.data(), data.size()).ok());
+    ASSERT_TRUE(w.Close().ok());
+  };
+
+  // RotationStrategyRename: rotate, preserve latest->#1, and clean up extra old files across gaps.
+  {
+    const std::string base = dir + "/rename_app";
+    const std::string ext = ".log";
+    ulog::file::RotationStrategyRename rot5(base, ext, 5);
+    for (int i = 0; i < 3; ++i) {
+      write_file(rot5.LatestFilename(), "msg_" + std::to_string(i));
+      ASSERT_TRUE(rot5.Rotate().ok());
+    }
+
+    auto backup_path = [&](size_t idx) -> std::string {
+      if (ulog::file::path_exists(base + ".1" + ext)) {
+        return base + "." + std::to_string(idx) + ext;
+      }
+      if (ulog::file::path_exists(base + ext + ".1")) {
+        return base + ext + "." + std::to_string(idx);
+      }
+      return base + "-" + std::to_string(idx) + ext;
+    };
+
+    ASSERT_TRUE(ulog::file::path_exists(backup_path(1)));
+    ASSERT_TRUE(ulog::file::path_exists(backup_path(2)));
+    ASSERT_TRUE(ulog::file::path_exists(backup_path(3)));
+
+    // Lower max_files to 2 and leave gaps (#3 missing, #4 present, #5 missing, #6 and #7 present).
+    std::remove(backup_path(3).c_str());
+    write_file(backup_path(4), "old4");
+    write_file(backup_path(6), "old6");
+    write_file(backup_path(7), "old7");
+
+    ulog::file::RotationStrategyRename rot2(base, ext, 2);
+    write_file(rot2.LatestFilename(), "latest");
+    ASSERT_TRUE(rot2.Rotate().ok());
+
+    ASSERT_EQ(ReadAll(backup_path(1)), "latest");
+    ASSERT_FALSE(ulog::file::path_exists(backup_path(4)));
+    ASSERT_FALSE(ulog::file::path_exists(backup_path(6)));
+    ASSERT_FALSE(ulog::file::path_exists(backup_path(7)));
+  }
+
+  // RotationStrategyIncremental: atomic .latest, cleanup through index 0 across gaps, and corrupt/empty .latest.
+  {
+    const std::string base = dir + "/inc_app";
+    const std::string ext = ".log";
+    const std::string meta = base + ext + ".latest";
+
+    ulog::file::RotationStrategyIncremental inc5(base, ext, 5);
+    ASSERT_EQ(inc5.LatestFilename(), base + "-0" + ext);
+    for (int i = 0; i < 4; ++i) {
+      write_file(inc5.LatestFilename(), "inc_" + std::to_string(i));
+      ASSERT_TRUE(inc5.Rotate().ok());
+    }
+    ASSERT_EQ(inc5.LatestFilename(), base + "-4" + ext);
+    ASSERT_EQ(ReadAll(meta), "4");
+    ASSERT_FALSE(ulog::file::path_exists(meta + ".tmp"));
+
+    // Create a gap by removing -1.log before lowering max_files to 2; index 0 must still be cleaned up.
+    std::remove((base + "-1" + ext).c_str());
+    ulog::file::RotationStrategyIncremental inc2(base, ext, 2);
+    ASSERT_EQ(inc2.LatestFilename(), base + "-4" + ext);
+    write_file(inc2.LatestFilename(), "inc_4");
+    ASSERT_TRUE(inc2.Rotate().ok());
+    ASSERT_EQ(inc2.LatestFilename(), base + "-5" + ext);
+    ASSERT_EQ(ReadAll(meta), "5");
+    ASSERT_FALSE(ulog::file::path_exists(meta + ".tmp"));
+    ASSERT_TRUE(ulog::file::path_exists(base + "-4" + ext));
+    ASSERT_FALSE(ulog::file::path_exists(base + "-3" + ext));
+    ASSERT_FALSE(ulog::file::path_exists(base + "-2" + ext));
+    ASSERT_FALSE(ulog::file::path_exists(base + "-1" + ext));
+    ASSERT_FALSE(ulog::file::path_exists(base + "-0" + ext));
+
+    write_file(meta, "");
+    ulog::file::RotationStrategyIncremental inc_empty(base, ext, 2);
+    ASSERT_EQ(inc_empty.LatestFilename(), base + "-0" + ext);
+
+    write_file(meta, "not-a-number");
+    ulog::file::RotationStrategyIncremental inc_corrupt(base, ext, 2);
+    ASSERT_EQ(inc_corrupt.LatestFilename(), base + "-0" + ext);
+  }
+}
+
 }  // namespace

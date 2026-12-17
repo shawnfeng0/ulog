@@ -296,6 +296,7 @@ TEST(CompressWriter, ReportsFullAndStaysUnderLimit) {
     ASSERT_TRUE(w->Close().ok());
     const std::string compressed = ReadFile(path);
     ASSERT_LE(compressed.size(), kLimit);
+    ASSERT_GT(compressed.size(), kLimit / 2);
     const auto r = c.decode_ex(compressed);
     ASSERT_FALSE(r.error);
     ASSERT_TRUE(r.clean_eof);
@@ -426,4 +427,136 @@ TEST(CompressWriter, MemoryUsage) {
   ASSERT_LT(lz4.MemoryUsage(), 24u * 1024);
   FileWriterDeflate gz(Io(), FileWriterDeflateOptions::Tiny());
   ASSERT_LT(gz.MemoryUsage(), 33u * 1024);
+}
+
+TEST(CompressWriter, AdaptiveLimitHandlesRandomData) {
+  std::string input(32 * 1024, '\0');
+  unsigned seed = 0x12345678u;
+  for (size_t i = 0; i < input.size(); ++i) {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    input[i] = static_cast<char>(seed & 0xffu);
+  }
+  const std::string path = "/tmp/ulog_compress_rand_" + std::to_string(getpid());
+  constexpr size_t kLimit = 10 * 1024;
+  for (const auto& c : Cases()) {
+    SCOPED_TRACE(c.name);
+    auto w = c.make();
+    ASSERT_TRUE(w->Open(path, true, kLimit).ok());
+    size_t written = 0;
+    bool full = false;
+    for (size_t pos = 0; pos < input.size(); pos += 512) {
+      const size_t n = std::min<size_t>(512, input.size() - pos);
+      const auto st = w->Write(input.data() + pos, n);
+      if (st.IsFull()) {
+        full = true;
+        break;
+      }
+      ASSERT_TRUE(st.ok());
+      written += n;
+    }
+    ASSERT_TRUE(full);
+    ASSERT_GT(written, 0u);
+    ASSERT_TRUE(w->Close().ok());
+    const std::string compressed = ReadFile(path);
+    ASSERT_LE(compressed.size(), kLimit);
+    const auto r = c.decode_ex(compressed);
+    ASSERT_FALSE(r.error);
+    ASSERT_TRUE(r.clean_eof);
+    ASSERT_EQ(r.out, input.substr(0, written));
+  }
+  std::remove(path.c_str());
+}
+
+namespace {
+class FailingFileWriter final : public FileWriterBase {
+public:
+  explicit FailingFileWriter(std::shared_ptr<bool> fail_io) : fail_io_(std::move(fail_io)) {}
+
+  ulog::Status Open(const std::string&, bool, size_t) override {
+    open_ = true;
+    pos_ = 0;
+    return ulog::Status::OK();
+  }
+
+  ulog::Status Write(const void*, size_t length) override {
+    if (!open_) return ulog::Status::Corruption("Not opened");
+    if (*fail_io_) return ulog::Status::IOError("Injected write failure");
+    pos_ += length;
+    return ulog::Status::OK();
+  }
+
+  ulog::Status Flush() override {
+    if (!open_) return ulog::Status::Corruption("Not opened");
+    if (*fail_io_) return ulog::Status::IOError("Injected flush failure");
+    return ulog::Status::OK();
+  }
+
+  ulog::Status Close() override {
+    open_ = false;
+    return ulog::Status::OK();
+  }
+
+  size_t TellP() override { return pos_; }
+
+private:
+  std::shared_ptr<bool> fail_io_;
+  bool open_{false};
+  size_t pos_{0};
+};
+}  // namespace
+
+TEST(CompressWriter, UnopenedAndFaultedWriterReturnErrorWithoutHanging) {
+  std::string big(256 * 1024, '\0');
+  unsigned seed = 0x9e3779b9u;
+  for (size_t i = 0; i < big.size(); ++i) {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    big[i] = static_cast<char>(seed & 0xffu);
+  }
+
+  using MakeWithIo = std::function<std::unique_ptr<FileWriterBase>(std::unique_ptr<FileWriterBase>)>;
+  const std::vector<std::pair<const char*, MakeWithIo>> factories = {
+      {"zstd", [](std::unique_ptr<FileWriterBase> io) {
+         return std::make_unique<FileWriterZstd>(std::move(io), FileWriterZstdOptions::Min());
+       }},
+      {"deflate", [](std::unique_ptr<FileWriterBase> io) {
+         return std::make_unique<FileWriterDeflate>(std::move(io), FileWriterDeflateOptions::Tiny());
+       }},
+      {"lz4", [](std::unique_ptr<FileWriterBase> io) {
+         return std::make_unique<FileWriterLz4>(std::move(io), FileWriterLz4Options::Tiny());
+       }},
+  };
+
+  for (const auto& entry : factories) {
+    SCOPED_TRACE(entry.first);
+    {
+      auto w = entry.second(Io());
+      ASSERT_FALSE(w->Write("abc", 3).ok());
+      ASSERT_FALSE(w->Flush().ok());
+    }
+    {
+      auto fail_io = std::make_shared<bool>(false);
+      auto w = entry.second(std::make_unique<FailingFileWriter>(fail_io));
+      ASSERT_TRUE(w->Open("/tmp/unused_fault_flush", true, FileWriterBase::kNoLimit).ok());
+      ASSERT_TRUE(w->Write("hello", 5).ok());
+      *fail_io = true;
+      ASSERT_FALSE(w->Flush().ok());
+      ASSERT_FALSE(w->Write("more", 4).ok());
+      ASSERT_FALSE(w->Flush().ok());
+      (void)w->Close();
+    }
+    {
+      auto fail_io = std::make_shared<bool>(false);
+      auto w = entry.second(std::make_unique<FailingFileWriter>(fail_io));
+      ASSERT_TRUE(w->Open("/tmp/unused_fault_write", true, FileWriterBase::kNoLimit).ok());
+      *fail_io = true;
+      ASSERT_FALSE(w->Write(big.data(), big.size()).ok());
+      ASSERT_FALSE(w->Write("x", 1).ok());
+      ASSERT_FALSE(w->Flush().ok());
+      (void)w->Close();
+    }
+  }
 }
