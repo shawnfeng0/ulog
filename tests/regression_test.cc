@@ -15,11 +15,14 @@
 
 #include <zeroring/mpsc_ring.h>
 
+#include "ulog/error_handler.h"
 #include "ulog/file/file_writer_buffered_io.h"
 #include "ulog/file/file_writer_unbuffered_io.h"
 #include "ulog/file/sink_async_wrapper.h"
 #include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
+#include "ulog/platform.h"
+#include "ulog/result.h"
 #include "ulog/status.h"
 #include "ulog/ulog_c.h"
 
@@ -380,6 +383,73 @@ TEST(CoreMacroRegression, HexDumpWidthOneAndFilename) {
   ASSERT_NE(cap.out.find("hex_dump(data:data, length:2, width:1) =>\n"), std::string::npos);
 
   logger_destroy(&logger);
+}
+
+TEST(FoundationTest, ResultValueMoveOnlyAndError) {
+  ulog::Result<int> r(42);
+  ASSERT_TRUE(r.ok());
+  ASSERT_TRUE(static_cast<bool>(r));
+  ASSERT_TRUE(r.status().ok());
+  ASSERT_EQ(*r, 42);
+  ASSERT_EQ(r.value(), 42);
+  ASSERT_EQ(r.value_or(7), 42);
+
+  ulog::Result<std::unique_ptr<int>> mv(std::make_unique<int>(42));
+  ASSERT_TRUE(mv.ok());
+  ASSERT_NE(*mv, nullptr);
+  ASSERT_EQ(**mv, 42);
+  std::unique_ptr<int> taken = std::move(mv).value();
+  ASSERT_NE(taken, nullptr);
+  ASSERT_EQ(*taken, 42);
+
+  ulog::Result<std::unique_ptr<ulog::file::FileWriterBase>> poly(
+      std::make_unique<ulog::file::FileWriterUnbufferedIo>());
+  ASSERT_TRUE(poly.ok());
+  ASSERT_NE(poly.value().get(), nullptr);
+
+  ulog::Result<int> err(ulog::Status::IOError("disk full"));
+  ASSERT_FALSE(err.ok());
+  ASSERT_FALSE(static_cast<bool>(err));
+  ASSERT_TRUE(err.status().IsIOError());
+  ASSERT_EQ(err.value_or(7), 7);
+
+  ulog::Result<int> bad_ok(ulog::Status::OK());
+  ASSERT_FALSE(bad_ok.ok());
+  ASSERT_TRUE(bad_ok.status().IsCorruption());
+}
+
+TEST(FoundationTest, ErrorHandlerDispatch) {
+  int calls = 0;
+  ulog::Status last_status = ulog::Status::OK();
+  ulog::ErrorHandler handler = [&](const ulog::Status& status) {
+    ++calls;
+    last_status = status;
+  };
+
+  ulog::ReportError(handler, ulog::Status::OK());
+  ASSERT_EQ(calls, 0);
+  ASSERT_TRUE(last_status.ok());
+
+  ulog::ReportError(handler, ulog::Status::IOError("x"));
+  ASSERT_EQ(calls, 1);
+  ASSERT_TRUE(last_status.IsIOError());
+
+  ulog::ReportError(ulog::IgnoreErrorHandler, ulog::Status::IOError("ignored"));
+}
+
+TEST(FoundationTest, PlatformPosixDefaults) {
+  ASSERT_GT(ulog::platform::real_time_us(), 0u);
+  const auto t1 = ulog::platform::monotonic_time_us();
+  const auto t2 = ulog::platform::monotonic_time_us();
+  ASSERT_GE(t2, t1);
+  ASSERT_GT(ulog::platform::get_pid(), 0);
+  ASSERT_NE(ulog::platform::get_tid(), 0);
+
+  std::tm lt{};
+  ASSERT_TRUE(ulog::platform::localtime_safe(0, &lt));
+  ASSERT_GE(lt.tm_year, 69);
+  ASSERT_LE(lt.tm_year, 71);
+  ASSERT_FALSE(ulog::platform::localtime_safe(0, nullptr));
 }
 
 }  // namespace
