@@ -1,0 +1,13 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+if(@ULOG_EXPORT_FMT_SYSTEM@)
+    find_dependency(fmt 9.0)
+endif()
+if(@ULOG_EXPORT_ASYNC@)
+    find_dependency(Threads)
+    find_dependency(zeroring)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/ulogTargets.cmake")
+check_required_components(ulog)

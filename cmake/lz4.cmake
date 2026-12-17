@@ -33,6 +33,7 @@ include(FetchContent)
 FetchContent_Declare(
         lz4_src
         URL https://github.com/lz4/lz4/archive/refs/tags/v1.10.0.zip
+        URL_HASH SHA256=3224b4c80f351f194984526ef396f6079bd6332dd9825c72ac0d7a37b3cdc565
         SOURCE_SUBDIR ulog_no_cmake  # only download, we compile lib/lz4.c ourselves
 )
 FetchContent_MakeAvailable(lz4_src)
@@ -42,7 +43,7 @@ add_library(ulog_lz4 STATIC
         ${lz4_src_SOURCE_DIR}/lib/lz4frame.c
         ${lz4_src_SOURCE_DIR}/lib/xxhash.c
 )
-target_include_directories(ulog_lz4 PUBLIC ${lz4_src_SOURCE_DIR}/lib)
+target_include_directories(ulog_lz4 PUBLIC $<BUILD_INTERFACE:${lz4_src_SOURCE_DIR}/lib>)
 target_compile_definitions(ulog_lz4
         PUBLIC LZ4_MEMORY_USAGE=${ULOG_LZ4_MEMORY_USAGE}
         PRIVATE XXH_NAMESPACE=LZ4_
