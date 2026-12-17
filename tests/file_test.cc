@@ -24,3 +24,10 @@ TEST(file, SplitByExtension) {
   ASSERT_EQ(SplitByExtension("my_folder/.mylog.txt.zst"), std::make_tuple("my_folder/.mylog", ".txt.zst"));
   ASSERT_EQ(SplitByExtension("/etc/rc.d/somelogfile"), std::make_tuple("/etc/rc.d/somelogfile", ""));
 }
+
+TEST(file, DirName) {
+  ASSERT_EQ(dir_name("/log.txt"), "/");
+  ASSERT_EQ(dir_name("abc/file"), "abc");
+  ASSERT_EQ(dir_name("abc/"), "abc");
+  ASSERT_EQ(dir_name("abc"), "");
+}

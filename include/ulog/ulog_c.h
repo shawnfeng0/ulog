@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Returns > 0 on success (e.g. bytes written), <= 0 on failure (stops multi-line hex dump). */
 typedef int (*ulog_output_callback)(void *user_data, const char *ptr);
 typedef void (*ulog_flush_callback)(void *user_data);
 

@@ -187,9 +187,9 @@ uintptr_t logger_hex_dump(struct ulog_s *logger, const void *data, size_t length
     logger_snprintf(&log_buffer, "%08" PRIxPTR "  ", data_cur - data_raw + base_address);
     for (size_t i = 0; i < width; i++) {
       if (i < length)
-        logger_snprintf(&log_buffer, "%02" PRIx8 " %s", data_cur[i], i == width / 2 - 1 ? " " : "");
+        logger_snprintf(&log_buffer, "%02" PRIx8 " %s", data_cur[i], (width >= 2 && i == width / 2 - 1) ? " " : "");
       else
-        logger_snprintf(&log_buffer, "   %s", i == width / 2 - 1 ? " " : "");
+        logger_snprintf(&log_buffer, "   %s", (width >= 2 && i == width / 2 - 1) ? " " : "");
     }
     logger_snprintf(&log_buffer, " |");
     for (size_t i = 0; i < width && i < length; i++)

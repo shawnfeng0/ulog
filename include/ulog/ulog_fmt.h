@@ -220,9 +220,11 @@ inline long get_tid() noexcept {
 }
 
 inline const char* basename(const char* path) noexcept {
-  const char* s = strrchr(path, '/');
-  if (!s) s = strrchr(path, '\\');
-  return s ? s + 1 : path;
+  const char* slash = strrchr(path, '/');
+  const char* bslash = strrchr(path, '\\');
+  const char* sep = (slash && bslash) ? (slash > bslash ? slash : bslash)
+                                      : (slash ? slash : bslash);
+  return sep ? sep + 1 : path;
 }
 
 inline uint64_t real_time_us() noexcept {
@@ -351,7 +353,7 @@ class Logger {
            li >= static_cast<int>(level_);
   }
 
-  void write_(const char* s) noexcept {
+  void write_(const char* s) {
     if (output_cb_) output_cb_(user_data_, s);
   }
 

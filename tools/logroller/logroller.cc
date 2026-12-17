@@ -26,7 +26,6 @@
 #include "ulog/file/file_writer_lz4.h"
 #include "ulog/file/file_writer_zstd.h"
 #include "ulog/file/sink_async_wrapper.h"
-#include "ulog/file/sink_limit_size_file.h"
 #include "ulog/file/sink_rotating_file.h"
 
 static volatile sig_atomic_t g_stop = 0;
@@ -120,21 +119,25 @@ static void SetupSchedulingPolicy() {
 #if defined(__linux__)
   constexpr sched_param param = {};
   if (sched_setscheduler(0, SCHED_BATCH, &param) < 0) {
-    ULOG_ERROR("failed to set to batch scheduler\n");
+    ULOG_ERROR("failed to set to batch scheduler");
   }
 #endif
 
   constexpr int PRIORITY_BACKGROUND = 10;
 
   if (setpriority(PRIO_PROCESS, 0, PRIORITY_BACKGROUND) < 0) {
-    ULOG_ERROR("failed set to priority\n");
+    ULOG_ERROR("failed set to priority");
   }
 }
 
 static int RunMain(const int argc, char *argv[]) {
   gengetopt_args_info args_info{};
 
-  if (cmdline_parser(argc, argv, &args_info) != 0) exit(1);
+  if (cmdline_parser(argc, argv, &args_info) != 0) return 1;
+  struct ArgsGuard {
+    gengetopt_args_info &args;
+    ~ArgsGuard() { cmdline_parser_free(&args); }
+  } args_guard{args_info};
 
   if (args_info.zstd_compress_flag + args_info.gzip_compress_flag + args_info.lz4_compress_flag > 1) {
     fprintf(stderr, "logroller: only one of --zstd-compress/--gzip-compress/--lz4-compress may be given\n");
@@ -158,8 +161,6 @@ static int RunMain(const int argc, char *argv[]) {
   // Zstd compression
   if (args_info.zstd_compress_flag) {
     // Append .zst extension if not present
-    std::string basename, ext;
-    std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
     if (!HasSuffix(filename, ".zst")) filename += ".zst";
 
     // Parse zstd parameters: start from a preset, then override individual keys
@@ -171,8 +172,8 @@ static int RunMain(const int argc, char *argv[]) {
       else if (it->second == "low") opt = ulog::file::FileWriterZstd::Options::Low();
       else if (it->second == "high") opt = ulog::file::FileWriterZstd::Options::High();
       else if (it->second != "balanced") {
-        ULOG_ERROR("unknown zstd preset: %s (min|low|balanced|high)\n", it->second.c_str());
-        exit(1);
+        ULOG_ERROR("unknown zstd preset: %s (min|low|balanced|high)", it->second.c_str());
+        return 1;
       }
     }
     auto set_int = [&](const char *key, int &dst) {
@@ -192,8 +193,6 @@ static int RunMain(const int argc, char *argv[]) {
 
     // Deflate (gzip) compression
   } else if (args_info.gzip_compress_flag) {
-    std::string basename, ext;
-    std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
     if (!HasSuffix(filename, ".gz")) filename += ".gz";
 
     ulog::file::FileWriterDeflate::Options opt;
@@ -205,8 +204,8 @@ static int RunMain(const int argc, char *argv[]) {
       else if (it->second == "low") opt = ulog::file::FileWriterDeflate::Options::Low();
       else if (it->second == "high") opt = ulog::file::FileWriterDeflate::Options::High();
       else if (it->second != "balanced") {
-        ULOG_ERROR("unknown gzip preset: %s (tiny|min|low|balanced|high)\n", it->second.c_str());
-        exit(1);
+        ULOG_ERROR("unknown gzip preset: %s (tiny|min|low|balanced|high)", it->second.c_str());
+        return 1;
       }
     }
     auto set_int = [&](const char *key, int &dst) {
@@ -221,8 +220,6 @@ static int RunMain(const int argc, char *argv[]) {
 
     // LZ4 compression
   } else if (args_info.lz4_compress_flag) {
-    std::string basename, ext;
-    std::tie(basename, ext) = ulog::file::SplitByExtension(filename);
     if (!HasSuffix(filename, ".lz4")) filename += ".lz4";
 
     ulog::file::FileWriterLz4::Options opt;
@@ -233,8 +230,8 @@ static int RunMain(const int argc, char *argv[]) {
       else if (it->second == "low") opt = ulog::file::FileWriterLz4::Options::Low();
       else if (it->second == "high") opt = ulog::file::FileWriterLz4::Options::High();
       else if (it->second != "balanced") {
-        ULOG_ERROR("unknown lz4 preset: %s (tiny|low|balanced|high)\n", it->second.c_str());
-        exit(1);
+        ULOG_ERROR("unknown lz4 preset: %s (tiny|low|balanced|high)", it->second.c_str());
+        return 1;
       }
     }
     if (const auto it = result.find("block-size"); it != result.end()) opt.block_size = to_bytes(it->second);
@@ -254,8 +251,6 @@ static int RunMain(const int argc, char *argv[]) {
   const ulog::file::SinkAsyncWrapper<zeroring::SpscRing<std::byte>> async_rotate(fifo_size, max_flush_period,
                                                                                  std::move(rotating_file));
 
-  cmdline_parser_free(&args_info);
-
   // Set O_NONBLOCK flag
   {
     const int flag = fcntl(STDIN_FILENO, F_GETFL);
@@ -266,7 +261,7 @@ static int RunMain(const int argc, char *argv[]) {
     fcntl(STDIN_FILENO, F_SETFL, flag | O_NONBLOCK);
   }
 
-  const size_t reverse_size = std::min(4ULL * 1024, fifo_size / 8);
+  const size_t reserve_size = std::min(4ULL * 1024, fifo_size / 8);
   auto writer = async_rotate.CreateProducer();
 
   // Graceful shutdown: SIGINT/SIGTERM stop the read loop so the async sink drains and flushes on destruction.
@@ -290,10 +285,10 @@ static int RunMain(const int argc, char *argv[]) {
     if (pr == 0) continue;
     if (fds.revents & (POLLERR | POLLNVAL)) break;
 
-    auto res = writer.reserve(reverse_size);
+    auto res = writer.reserve(reserve_size);
     if (!res) break;
 
-    const auto real_size = read(STDIN_FILENO, res.raw_bytes().data, reverse_size);
+    const auto real_size = read(STDIN_FILENO, res.raw_bytes().data, reserve_size);
 
     if (real_size < 0) {
       res.cancel();

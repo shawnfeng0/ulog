@@ -45,9 +45,12 @@ int main() {
   LOGGER_TOKEN((char)10);
   LOGGER_TOKEN((signed char)10);
   LOGGER_TOKEN((unsigned char)10);
-  LOGGER_TOKEN((const char)10);
-  LOGGER_TOKEN((const signed char)10);
-  LOGGER_TOKEN((const unsigned char)10);
+  const char c_char = 10;
+  const signed char c_schar = 10;
+  const unsigned char c_uchar = 10;
+  LOGGER_TOKEN(c_char);
+  LOGGER_TOKEN(c_schar);
+  LOGGER_TOKEN(c_uchar);
   LOGGER_TOKEN((char *)"test");
   LOGGER_TOKEN((signed char *)"test");
   LOGGER_TOKEN((unsigned char *)"test");

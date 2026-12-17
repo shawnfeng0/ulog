@@ -350,4 +350,36 @@ TEST(RotationRegression, RenameAndIncrementalCleanupAndCorruptLatest) {
   }
 }
 
+TEST(CoreMacroRegression, HexDumpWidthOneAndFilename) {
+  ASSERT_EQ(std::string(ulog_get_filename("a/b\\c.c")), "c.c");
+  ASSERT_EQ(std::string(ulog_get_filename("a\\b/c.c")), "c.c");
+
+  struct Capture {
+    std::string out;
+  } cap;
+  struct ulog_s *logger = logger_create();
+  ASSERT_NE(logger, nullptr);
+  logger_set_user_data(logger, &cap);
+  logger_set_output_callback(logger, [](void *ud, const char *s) -> int {
+    auto *c = static_cast<Capture *>(ud);
+    const size_t before = c->out.size();
+    c->out += s;
+    return static_cast<int>(c->out.size() - before);
+  });
+  logger_format_disable(logger, ULOG_F_COLOR | ULOG_F_NUMBER | ULOG_F_TIME |
+                                ULOG_F_PROCESS_ID | ULOG_F_LEVEL |
+                                ULOG_F_FILE_LINE | ULOG_F_FUNCTION);
+
+  const uint8_t data[2] = {'A', 'B'};
+  const uintptr_t end_addr = logger_hex_dump(logger, data, sizeof(data), 1, 0, true);
+  ASSERT_EQ(end_addr, 2u);
+  ASSERT_EQ(cap.out, "00000000  41  |A|\n00000001  42  |B|\n00000002\n");
+
+  cap.out.clear();
+  LOGGER_LOCAL_HEX_DUMP(logger, data, sizeof(data), 1);
+  ASSERT_NE(cap.out.find("hex_dump(data:data, length:2, width:1) =>\n"), std::string::npos);
+
+  logger_destroy(&logger);
+}
+
 }  // namespace

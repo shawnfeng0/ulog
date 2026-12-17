@@ -14,7 +14,11 @@ namespace ulog::file {
 class FileWriterBufferedIo final : public FileWriterBase {
  public:
   explicit FileWriterBufferedIo() : file_limit_size_(kNoLimit) {}
-  ~FileWriterBufferedIo() override { FileWriterBufferedIo::Close(); }
+  ~FileWriterBufferedIo() override {
+    if (file_stream_.is_open()) {
+      (void)FileWriterBufferedIo::Close();
+    }
+  }
 
   Status Open(const std::string &filename, const bool truncate, size_t limit) override {
     if (file_stream_.is_open()) {

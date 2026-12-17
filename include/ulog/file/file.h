@@ -33,15 +33,18 @@ static inline std::size_t filesize(FILE *f) {
   }
 
   int fd = ::fileno(f);
+  if (fd < 0) {
+    return 0;
+  }
 // 64 bits(but not in osx or cygwin, where fstat64 is deprecated)
 #if (defined(__linux__) || defined(__sun) || defined(_AIX)) && (defined(__LP64__) || defined(_LP64))
   struct stat64 st{};
-  if (::fstat64(fd, &st) == 0) {
+  if (::fstat64(fd, &st) == 0 && st.st_size >= 0) {
     return static_cast<std::size_t>(st.st_size);
   }
 #else  // other unix or linux 32 bits or cygwin
   struct stat st{};
-  if (::fstat(fd, &st) == 0) {
+  if (::fstat(fd, &st) == 0 && st.st_size >= 0) {
     return static_cast<std::size_t>(st.st_size);
   }
 #endif
@@ -95,13 +98,15 @@ static inline bool create_dir(const std::string &path) {
 }
 
 // Return directory name from given path or empty string
+// "/file" => "/"
 // "abc/file" => "abc"
 // "abc/" => "abc"
 // "abc" => ""
 // "abc///" => "abc//"
 static inline std::string dir_name(const std::string &path) {
   auto pos = path.find_last_of(kFolderSep);
-  return pos != std::string::npos ? path.substr(0, pos) : std::string{};
+  if (pos == std::string::npos) return std::string{};
+  return pos == 0 ? std::string(1, kFolderSep) : path.substr(0, pos);
 }
 
 // return file path and its extension:

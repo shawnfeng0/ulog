@@ -16,7 +16,11 @@ namespace ulog::file {
 class FileWriterUnbufferedIo final : public FileWriterBase {
 public:
   explicit FileWriterUnbufferedIo() : file_limit_size_(kNoLimit) {}
-  ~FileWriterUnbufferedIo() override { FileWriterUnbufferedIo::Close(); }
+  ~FileWriterUnbufferedIo() override {
+    if (fd_ != -1) {
+      (void)FileWriterUnbufferedIo::Close();
+    }
+  }
 
   Status Open(const std::string &filename, const bool truncate, const size_t limit) override {
     if (fd_ != -1) {

@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "ulog/error.h"
-#include "file_writer_buffered_io.h"
+#include "file_writer_base.h"
 #include "rotation_strategy_incremental.h"
 #include "rotation_strategy_rename.h"
 #include "sink_base.h"

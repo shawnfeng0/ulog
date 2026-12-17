@@ -23,14 +23,18 @@
 #define ULOG_STR_SKYBLUE ULOG_STR_COLOR("36")
 #define ULOG_STR_WHITE ULOG_STR_COLOR("37")
 
-// Precompiler define to get only filename;
-#if !defined(__FILENAME__)
+// Helper to extract only filename from __FILE__ (handles mixed '/' and '\\' separators).
 static inline const char *ulog_get_filename(const char *filepath) {
-  return strrchr(filepath, '/')    ? strrchr(filepath, '/') + 1
-         : strrchr(filepath, '\\') ? strrchr(filepath, '\\') + 1
-                                   : filepath;
+  const char *slash = strrchr(filepath, '/');
+  const char *bslash = strrchr(filepath, '\\');
+  const char *sep = (slash && bslash) ? (slash > bslash ? slash : bslash)
+                                      : (slash ? slash : bslash);
+  return sep ? sep + 1 : filepath;
 }
-#define __FILENAME__ ulog_get_filename(__FILE__)
+#if defined(__FILENAME__)
+#define ULOG_FILENAME __FILENAME__
+#else
+#define ULOG_FILENAME ulog_get_filename(__FILE__)
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -48,7 +52,7 @@ extern "C" {
 #endif
 
 #if ULOG_OUTBUF_LEN < 128
-#pragma message("ULOG_OUTBUF_LEN is recommended to be greater than 64")
+#pragma message("ULOG_OUTBUF_LEN is recommended to be at least 128")
 #endif
 
 struct ulog_buffer_s {
@@ -153,10 +157,10 @@ uint64_t logger_real_time_us();
 }
 #endif
 
-#define ULOG_OUT_LOG(logger, level, ...)                              \
-  do {                                                                \
-    logger_log_with_header(logger, level, __FILENAME__, __FUNCTION__, \
-                           __LINE__, true, true, __VA_ARGS__);        \
+#define ULOG_OUT_LOG(logger, level, ...)                                \
+  do {                                                                  \
+    logger_log_with_header(logger, level, ULOG_FILENAME, __FUNCTION__,  \
+                           __LINE__, true, true, __VA_ARGS__);          \
   } while (0)
 
 #define ULOG_OUT_RAW(logger, level, ...)      \
@@ -482,7 +486,7 @@ inline void print(struct ulog_buffer_s *log_buffer, bool color,
           ULOG_GEN_COLOR_FORMAT_FOR_HEX_DUMP(", ", "length", ":", "%" PRIuMAX) \
               ULOG_GEN_COLOR_FORMAT_FOR_HEX_DUMP(                              \
                   ", ", "width", ":", "%" PRIuMAX ULOG_STR_RED ") =>")         \
-      : "hex_dump(data:%s, length:%" PRIuMAX ", width:%" PRIuMAX ")"
+      : "hex_dump(data:%s, length:%" PRIuMAX ", width:%" PRIuMAX ") =>"
 
 #define ULOG_HEX_DUMP(logger, data, length, width)                             \
   __extension__({                                                              \

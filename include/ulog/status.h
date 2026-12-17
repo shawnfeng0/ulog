@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <cassert>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -145,7 +144,7 @@ inline std::string Status::ToString() const {
       type = "Empty";
       break;
     default:
-      std::snprintf(tmp, sizeof(tmp), "Unknown code(%d): ", static_cast<int>(code()));
+      std::snprintf(tmp, sizeof(tmp), "Unknown code(%d)", static_cast<int>(code()));
       type = tmp;
       break;
   }

@@ -268,7 +268,7 @@ class SinkAsyncWrapper final : public SinkBase {
     return result;
   }
 
-  [[nodiscard]] Status FlushAllSink() const {
+  [[nodiscard]] Status FlushAllSink() {
     Status result = Status::OK();
     for (auto& sink : sinks_) {
       if (const auto status = sink->Flush(); !status) {
