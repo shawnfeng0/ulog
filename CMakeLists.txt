@@ -141,14 +141,14 @@ if (ULOG_BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif ()
 
+if (ULOG_BUILD_TOOLS)
+    add_subdirectory(tools)
+endif ()
+
 if (ULOG_BUILD_TESTS)
     include(cmake/googletest.cmake)
     enable_testing()
     add_subdirectory(tests)
-endif ()
-
-if (ULOG_BUILD_TOOLS)
-    add_subdirectory(tools)
 endif ()
 
 # Install & CMake package config

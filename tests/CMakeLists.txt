@@ -14,6 +14,29 @@ target_link_libraries(ulog_unit_test PRIVATE GTest::gtest_main ulog::async ulog:
 ulog_set_warnings(ulog_unit_test)
 add_test(ulog_unit_test ulog_unit_test)
 
+add_executable(ulog_custom_platform_test custom_platform_test.cc)
+target_compile_definitions(ulog_custom_platform_test PRIVATE ULOG_CUSTOM_PLATFORM=1)
+target_link_libraries(ulog_custom_platform_test PRIVATE ulog::ulog)
+ulog_set_warnings(ulog_custom_platform_test)
+add_test(NAME test_custom_platform COMMAND ulog_custom_platform_test)
+
+add_executable(ulog_no_exceptions_test no_exceptions_test.cc)
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    target_compile_options(ulog_no_exceptions_test PRIVATE -fno-exceptions -fno-rtti)
+endif ()
+target_link_libraries(ulog_no_exceptions_test PRIVATE ulog::async ulog::ulog)
+ulog_set_warnings(ulog_no_exceptions_test)
+add_test(NAME test_no_exceptions COMMAND ulog_no_exceptions_test)
+
+if (UNIX AND TARGET logroller)
+    add_executable(ulog_logroller_cli_test logroller_cli_test.cc)
+    target_link_libraries(ulog_logroller_cli_test PRIVATE GTest::gtest_main ulog::zstd ZLIB::ZLIB lz4::lz4)
+    ulog_set_warnings(ulog_logroller_cli_test)
+    add_test(NAME logroller_cli_test COMMAND ulog_logroller_cli_test)
+    set_tests_properties(logroller_cli_test PROPERTIES
+            ENVIRONMENT "ULOG_LOGROLLER_BIN=$<TARGET_FILE:logroller>")
+endif ()
+
 # Header self-containment checks: every public header must compile cleanly on its own.
 function(ulog_add_header_check name ext libs)
     set(srcs)

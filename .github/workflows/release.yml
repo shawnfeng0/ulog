@@ -26,28 +26,31 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libzstd-dev
+          sudo apt-get install -y clang libfmt-dev libzstd-dev zlib1g-dev liblz4-dev
 
       - name: Configure CMake
         run: |
           cmake -B ${{github.workspace}}/build \
             -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DULOG_ZSTD_USE_STATIC=ON \
             -DULOG_BUILD_TOOLS=ON \
             -DULOG_BUILD_EXAMPLES=OFF \
-            -DULOG_BUILD_TESTS=OFF
+            -DULOG_BUILD_TESTS=ON
 
       - name: Build
         run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} -j$(nproc)
+
+      - name: Run Tests
+        run: timeout 180 ctest --test-dir ${{github.workspace}}/build --output-on-failure
 
       - name: Install to staging area
         run: |
           mkdir -p ${{github.workspace}}/package
           cmake --install ${{github.workspace}}/build --prefix ${{github.workspace}}/package
 
-      - name: Copy binaries
-        run: |
-          # No need to copy binaries, install step already handles this
+      - name: Verify staged binary
+        run: timeout 30 ${{github.workspace}}/package/bin/logroller --help > /dev/null
 
       - name: Create package archive
         run: |

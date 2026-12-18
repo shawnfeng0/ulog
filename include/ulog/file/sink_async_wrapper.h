@@ -23,9 +23,25 @@
 #include <utility>
 #include <vector>
 
+#if !defined(__cpp_exceptions)
+#  if defined(__clang__)
+#    pragma clang diagnostic push
+#    pragma clang diagnostic ignored "-Wunused-parameter"
+#  elif defined(__GNUC__)
+#    pragma GCC diagnostic push
+#    pragma GCC diagnostic ignored "-Wunused-parameter"
+#  endif
+#endif
 #include <zeroring/core/notifier.h>
 #include <zeroring/core/types.h>
 #include <zeroring/mpsc_ring.h>
+#if !defined(__cpp_exceptions)
+#  if defined(__clang__)
+#    pragma clang diagnostic pop
+#  elif defined(__GNUC__)
+#    pragma GCC diagnostic pop
+#  endif
+#endif
 
 #include "ulog/error_handler.h"
 #include "ulog/file/sink_base.h"
