@@ -64,7 +64,7 @@ Every formatted record or raw payload goes to either:
 ## 3. Thread-Safety Contract
 
 1. **Hot-path atomic controls (thread-safe across concurrent loggers)**:
-   - `set_output_level()`, `output_level()`, `enable_output()`, `is_output_enabled()`, `set_format()`, `format()`, `enable_format()`, `disable_format()`, `check_format()`, `is_enabled()`, and log sequence numbering (`log_num_`) use lock-free `std::atomic` operations.
+   - `set_level()`, `get_level()`, `enable_output()`, `is_output_enabled()`, `set_format()`, `format()`, `enable_format()`, `disable_format()`, `check_format()`, `is_enabled()`, and log sequence numbering (`log_num_`) use lock-free `std::atomic` operations.
 2. **Backend wiring & callbacks (configure during initialization)**:
    - `set_user_data()`, `set_output_callback()`, `set_reserve_writer()`, and `set_flush_callback()` are **not** mutex-protected against concurrent logging. Install callbacks before spawning worker threads, and ensure your callback/writer itself is thread-safe if multiple threads log concurrently.
 3. **Platform hooks (`ULOG_CUSTOM_PLATFORM`)**:

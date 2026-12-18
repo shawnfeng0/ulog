@@ -9,7 +9,7 @@
 
 - **Zero-string-preprocessing C++17 core (`ulog::ulog`)**: Header-only `include/ulog/logger.h` (`include/ulog/ulog.h`) checks levels first, captures scalar `CallSite` and `RecordMeta` metadata, and formats with C++20 `std::format` when available or `{fmt}` (>= 9.0 system or fetched v11.1.4).
 - **Binary-safe callbacks & zero-copy `ReserveWriter`**: Emits `(void* user_data, const void* data, size_t len)` directly, or writes formatted records straight into reserved queue slots via `ReserveWriter` with two-pass overflow handling.
-- **Lock-free configuration hot-switching**: `set_output_level()`, `enable_output()`, `set_format()`, `enable_format()`, and `disable_format()` use `std::atomic` fields and can be updated safely while other threads log.
+- **Lock-free configuration hot-switching**: `set_level()`, `enable_output()`, `set_format()`, `enable_format()`, and `disable_format()` use `std::atomic` fields and can be updated safely while other threads log.
 - **Optional thin C11 bridge (`ulog::c`)**: `src/ulog_c.cc` + `include/ulog/ulog_c.h` provide `logger_log`, `LOGGER_INFO`, `LOGGER_RAW`, `LOGGER_HEX_DUMP`, and `logger_create()` / `ULOG_GLOBAL`, forwarding into the C++ core.
 - **Orthogonal file writers & crash-safe compression**:
   - `FileWriterPosix` (`FileWriterPosixOptions{buffer_size, sync_on_flush}`) plus compatibility wrappers `FileWriterBufferedIo` and `FileWriterUnbufferedIo`.
