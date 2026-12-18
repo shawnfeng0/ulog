@@ -10,19 +10,23 @@ if (TARGET lz4::lz4)
     return()
 endif ()
 
+set(ULOG_LZ4_BACKEND "NONE")
+
 if (ULOG_LZ4_MEMORY_USAGE EQUAL 14)
     find_package(lz4 CONFIG QUIET)
-    if (NOT TARGET lz4::lz4)
-        find_path(ULOG_LZ4_INCLUDE_DIR lz4.h)
-        find_library(ULOG_LZ4_LIBRARY lz4)
-        if (ULOG_LZ4_INCLUDE_DIR AND ULOG_LZ4_LIBRARY)
-            add_library(lz4::lz4 UNKNOWN IMPORTED)
-            set_target_properties(lz4::lz4 PROPERTIES
-                    IMPORTED_LOCATION "${ULOG_LZ4_LIBRARY}"
-                    INTERFACE_INCLUDE_DIRECTORIES "${ULOG_LZ4_INCLUDE_DIR}")
-        endif ()
-    endif ()
     if (TARGET lz4::lz4)
+        set(ULOG_LZ4_BACKEND "SYSTEM_CONFIG")
+        message(STATUS "ulog: using system lz4 (config)")
+        return()
+    endif ()
+    find_path(ULOG_LZ4_INCLUDE_DIR lz4.h)
+    find_library(ULOG_LZ4_LIBRARY lz4)
+    if (ULOG_LZ4_INCLUDE_DIR AND ULOG_LZ4_LIBRARY)
+        add_library(lz4::lz4 UNKNOWN IMPORTED)
+        set_target_properties(lz4::lz4 PROPERTIES
+                IMPORTED_LOCATION "${ULOG_LZ4_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${ULOG_LZ4_INCLUDE_DIR}")
+        set(ULOG_LZ4_BACKEND "SYSTEM_LIB")
         message(STATUS "ulog: using system lz4")
         return()
     endif ()
@@ -45,8 +49,9 @@ add_library(ulog_lz4 STATIC
 )
 target_include_directories(ulog_lz4 PUBLIC $<BUILD_INTERFACE:${lz4_src_SOURCE_DIR}/lib>)
 target_compile_definitions(ulog_lz4
-        PUBLIC LZ4_MEMORY_USAGE=${ULOG_LZ4_MEMORY_USAGE}
+        PUBLIC $<BUILD_INTERFACE:LZ4_MEMORY_USAGE=${ULOG_LZ4_MEMORY_USAGE}>
         PRIVATE XXH_NAMESPACE=LZ4_
 )
 set_target_properties(ulog_lz4 PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(lz4::lz4 ALIAS ulog_lz4)
+set(ULOG_LZ4_BACKEND "SOURCE")
