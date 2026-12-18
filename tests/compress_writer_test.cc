@@ -560,3 +560,15 @@ TEST(CompressWriter, UnopenedAndFaultedWriterReturnErrorWithoutHanging) {
     }
   }
 }
+
+TEST(CompressWriter, NullUnderlyingWriterReturnsError) {
+  const std::string path = "/tmp/ulog_null_writer_test_" + std::to_string(getpid());
+  FileWriterZstd zstd(nullptr);
+  FileWriterDeflate deflate(nullptr);
+  FileWriterLz4 lz4(nullptr);
+
+  ASSERT_TRUE(zstd.Open(path, true, FileWriterBase::kNoLimit).IsInvalidArgument());
+  ASSERT_TRUE(deflate.Open(path, true, FileWriterBase::kNoLimit).IsInvalidArgument());
+  ASSERT_TRUE(lz4.Open(path, true, FileWriterBase::kNoLimit).IsInvalidArgument());
+}
+
