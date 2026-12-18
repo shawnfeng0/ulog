@@ -62,6 +62,8 @@ struct gengetopt_args_info
   incremental: log-24.txt ... log-34.txt help description.  */
   int rotate_first_flag;	/**< @brief Should rotate first before write (default=off).  */
   const char *rotate_first_help; /**< @brief Should rotate first before write help description.  */
+  int fsync_flag;	/**< @brief Call fsync() on each flush for stronger power-loss durability (default=off).  */
+  const char *fsync_help; /**< @brief Call fsync() on each flush for stronger power-loss durability help description.  */
   char * fifo_size_arg;	/**< @brief Size of the FIFO buffer (default='32KB').  */
   char * fifo_size_orig;	/**< @brief Size of the FIFO buffer original value given at command line.  */
   const char *fifo_size_help; /**< @brief Size of the FIFO buffer help description.  */
@@ -98,6 +100,7 @@ struct gengetopt_args_info
   unsigned int flush_interval_given ;	/**< @brief Whether flush-interval was given.  */
   unsigned int rotation_strategy_given ;	/**< @brief Whether rotation-strategy was given.  */
   unsigned int rotate_first_given ;	/**< @brief Whether rotate-first was given.  */
+  unsigned int fsync_given ;	/**< @brief Whether fsync was given.  */
   unsigned int fifo_size_given ;	/**< @brief Whether fifo-size was given.  */
   unsigned int zstd_compress_given ;	/**< @brief Whether zstd-compress was given.  */
   unsigned int zstd_params_given ;	/**< @brief Whether zstd-params was given.  */

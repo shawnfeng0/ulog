@@ -22,6 +22,8 @@ incremental: log-24.txt ... log-34.txt"
         string typestr="STR" values="rename","incremental" default="rename" optional
 option  "rotate-first"      -   "Should rotate first before write"
         flag off
+option  "fsync"             -   "Call fsync() on each flush for stronger power-loss durability"
+        flag off
 
 section "Buffer options"
 option  "fifo-size"         c   "Size of the FIFO buffer"

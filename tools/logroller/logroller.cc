@@ -6,24 +6,26 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <csignal>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
-#include <stdexcept>
-#include <cctype>
-#include <cstdlib>
 #include <map>
+#include <memory>
 #include <sstream>
+#include <stdexcept>
+#include <string>
 
 #include <zeroring/spsc_ring.h>
 
 #include "cmdline.h"
-#include "ulog/file/file_writer_buffered_io.h"
-#include "ulog/file/file_writer_unbuffered_io.h"
 #include "ulog/file/file_writer_deflate.h"
 #include "ulog/file/file_writer_lz4.h"
+#include "ulog/file/file_writer_posix.h"
 #include "ulog/file/file_writer_zstd.h"
 #include "ulog/file/sink_async_wrapper.h"
 #include "ulog/file/sink_rotating_file.h"
@@ -119,14 +121,14 @@ static void SetupSchedulingPolicy() {
 #if defined(__linux__)
   constexpr sched_param param = {};
   if (sched_setscheduler(0, SCHED_BATCH, &param) < 0) {
-    ULOG_ERROR("failed to set to batch scheduler");
+    std::fprintf(stderr, "logroller: failed to set batch scheduler: %s\n", std::strerror(errno));
   }
 #endif
 
   constexpr int PRIORITY_BACKGROUND = 10;
 
   if (setpriority(PRIO_PROCESS, 0, PRIORITY_BACKGROUND) < 0) {
-    ULOG_ERROR("failed set to priority");
+    std::fprintf(stderr, "logroller: failed to set priority: %s\n", std::strerror(errno));
   }
 }
 
@@ -140,11 +142,17 @@ static int RunMain(const int argc, char *argv[]) {
   } args_guard{args_info};
 
   if (args_info.zstd_compress_flag + args_info.gzip_compress_flag + args_info.lz4_compress_flag > 1) {
-    fprintf(stderr, "logroller: only one of --zstd-compress/--gzip-compress/--lz4-compress may be given\n");
+    std::fprintf(stderr, "logroller: only one of --zstd-compress/--gzip-compress/--lz4-compress may be given\n");
     return 1;
   }
   if (args_info.max_files_arg < 1) {
-    fprintf(stderr, "logroller: --max-files must be >= 1\n");
+    std::fprintf(stderr, "logroller: --max-files must be >= 1\n");
+    return 1;
+  }
+
+  const auto file_size = to_bytes(args_info.file_size_arg);
+  if (file_size == 0) {
+    std::fprintf(stderr, "logroller: --file-size must be > 0\n");
     return 1;
   }
 
@@ -155,24 +163,27 @@ static int RunMain(const int argc, char *argv[]) {
   const auto rotation_strategy = std::string(args_info.rotation_strategy_arg) == "incremental"
                                      ? ulog::file::RotationStrategy::kIncrement
                                      : ulog::file::RotationStrategy::kRename;
+  const bool sync_on_flush = (args_info.fsync_flag != 0);
   std::string filename = args_info.file_path_arg;
 
   std::unique_ptr<ulog::file::FileWriterBase> file_writer;
-  // Zstd compression
   if (args_info.zstd_compress_flag) {
-    // Append .zst extension if not present
     if (!HasSuffix(filename, ".zst")) filename += ".zst";
 
-    // Parse zstd parameters: start from a preset, then override individual keys
     ulog::file::FileWriterZstd::Options opt;
     std::map<std::string, std::string> result;
-    if (args_info.zstd_params_given) result = ParseParametersMap(args_info.zstd_params_arg, {"preset", "level", "window-log", "chain-log", "hash-log", "search-log", "min-match", "target-length", "strategy", "frame-size"});
+    if (args_info.zstd_params_given) {
+      result = ParseParametersMap(
+          args_info.zstd_params_arg,
+          {"preset", "level", "window-log", "chain-log", "hash-log", "search-log", "min-match",
+           "target-length", "strategy", "frame-size"});
+    }
     if (const auto it = result.find("preset"); it != result.end()) {
       if (it->second == "min") opt = ulog::file::FileWriterZstd::Options::Min();
       else if (it->second == "low") opt = ulog::file::FileWriterZstd::Options::Low();
       else if (it->second == "high") opt = ulog::file::FileWriterZstd::Options::High();
       else if (it->second != "balanced") {
-        ULOG_ERROR("unknown zstd preset: %s (min|low|balanced|high)", it->second.c_str());
+        std::fprintf(stderr, "logroller: unknown zstd preset: %s (min|low|balanced|high)\n", it->second.c_str());
         return 1;
       }
     }
@@ -189,22 +200,26 @@ static int RunMain(const int argc, char *argv[]) {
     set_int("strategy", opt.strategy);
     if (const auto it = result.find("frame-size"); it != result.end()) opt.max_frame_in = to_bytes(it->second);
     file_writer = std::make_unique<ulog::file::FileWriterZstd>(
-        std::make_unique<ulog::file::FileWriterUnbufferedIo>(), opt);
+        std::make_unique<ulog::file::FileWriterPosix>(ulog::file::FileWriterPosixOptions::Unbuffered(sync_on_flush)),
+        opt);
 
-    // Deflate (gzip) compression
   } else if (args_info.gzip_compress_flag) {
     if (!HasSuffix(filename, ".gz")) filename += ".gz";
 
     ulog::file::FileWriterDeflate::Options opt;
     std::map<std::string, std::string> result;
-    if (args_info.gzip_params_given) result = ParseParametersMap(args_info.gzip_params_arg, {"preset", "level", "window-bits", "mem-level", "strategy", "frame-size"});
+    if (args_info.gzip_params_given) {
+      result = ParseParametersMap(
+          args_info.gzip_params_arg,
+          {"preset", "level", "window-bits", "mem-level", "strategy", "frame-size"});
+    }
     if (const auto it = result.find("preset"); it != result.end()) {
       if (it->second == "tiny") opt = ulog::file::FileWriterDeflate::Options::Tiny();
       else if (it->second == "min") opt = ulog::file::FileWriterDeflate::Options::Min();
       else if (it->second == "low") opt = ulog::file::FileWriterDeflate::Options::Low();
       else if (it->second == "high") opt = ulog::file::FileWriterDeflate::Options::High();
       else if (it->second != "balanced") {
-        ULOG_ERROR("unknown gzip preset: %s (tiny|min|low|balanced|high)", it->second.c_str());
+        std::fprintf(stderr, "logroller: unknown gzip preset: %s (tiny|min|low|balanced|high)\n", it->second.c_str());
         return 1;
       }
     }
@@ -216,53 +231,88 @@ static int RunMain(const int argc, char *argv[]) {
     set_int("mem-level", opt.mem_level);
     set_int("strategy", opt.strategy);
     if (const auto it = result.find("frame-size"); it != result.end()) opt.max_frame_in = to_bytes(it->second);
-    file_writer = std::make_unique<ulog::file::FileWriterDeflate>(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), opt);
+    file_writer = std::make_unique<ulog::file::FileWriterDeflate>(
+        std::make_unique<ulog::file::FileWriterPosix>(ulog::file::FileWriterPosixOptions::Unbuffered(sync_on_flush)),
+        opt);
 
-    // LZ4 compression
   } else if (args_info.lz4_compress_flag) {
     if (!HasSuffix(filename, ".lz4")) filename += ".lz4";
 
     ulog::file::FileWriterLz4::Options opt;
     std::map<std::string, std::string> result;
-    if (args_info.lz4_params_given) result = ParseParametersMap(args_info.lz4_params_arg, {"preset", "block-size", "history-size", "acceleration", "frame-size"});
+    if (args_info.lz4_params_given) {
+      result = ParseParametersMap(
+          args_info.lz4_params_arg,
+          {"preset", "block-size", "history-size", "acceleration", "frame-size"});
+    }
     if (const auto it = result.find("preset"); it != result.end()) {
       if (it->second == "tiny") opt = ulog::file::FileWriterLz4::Options::Tiny();
       else if (it->second == "low") opt = ulog::file::FileWriterLz4::Options::Low();
       else if (it->second == "high") opt = ulog::file::FileWriterLz4::Options::High();
       else if (it->second != "balanced") {
-        ULOG_ERROR("unknown lz4 preset: %s (tiny|low|balanced|high)", it->second.c_str());
+        std::fprintf(stderr, "logroller: unknown lz4 preset: %s (tiny|low|balanced|high)\n", it->second.c_str());
         return 1;
       }
     }
     if (const auto it = result.find("block-size"); it != result.end()) opt.block_size = to_bytes(it->second);
     if (const auto it = result.find("history-size"); it != result.end()) opt.history_size = to_bytes(it->second);
-    if (const auto it = result.find("acceleration"); it != result.end()) opt.acceleration = ParseInt(it->second, "acceleration");
+    if (const auto it = result.find("acceleration"); it != result.end()) {
+      opt.acceleration = ParseInt(it->second, "acceleration");
+    }
     if (const auto it = result.find("frame-size"); it != result.end()) opt.max_frame_in = to_bytes(it->second);
-    file_writer = std::make_unique<ulog::file::FileWriterLz4>(std::make_unique<ulog::file::FileWriterUnbufferedIo>(), opt);
+    file_writer = std::make_unique<ulog::file::FileWriterLz4>(
+        std::make_unique<ulog::file::FileWriterPosix>(ulog::file::FileWriterPosixOptions::Unbuffered(sync_on_flush)),
+        opt);
 
-    // No compression
   } else {
-    file_writer = std::make_unique<ulog::file::FileWriterBufferedIo>();
+    file_writer = std::make_unique<ulog::file::FileWriterPosix>(
+        ulog::file::FileWriterPosixOptions::Buffered(16 * 1024, sync_on_flush));
   }
 
-  std::unique_ptr<ulog::file::SinkBase> rotating_file = std::make_unique<ulog::file::SinkRotatingFile>(
-      std::move(file_writer), filename, to_bytes(args_info.file_size_arg), args_info.max_files_arg,
-      args_info.rotate_first_flag, rotation_strategy, nullptr);
-  const ulog::file::SinkAsyncWrapper<zeroring::SpscRing<std::byte>> async_rotate(fifo_size, max_flush_period,
-                                                                                 std::move(rotating_file));
+  ulog::file::RotatingOptions rot_opt{};
+  rot_opt.filename = filename;
+  rot_opt.file_size = static_cast<size_t>(file_size);
+  rot_opt.max_files = static_cast<size_t>(args_info.max_files_arg);
+  rot_opt.rotate_on_open = (args_info.rotate_first_flag != 0);
+  rot_opt.rotation_strategy = rotation_strategy;
+  rot_opt.allow_split_oversized = true;
+
+  auto rot_res = ulog::file::SinkRotatingFile::Create(std::move(file_writer), std::move(rot_opt));
+  if (!rot_res) {
+    std::fprintf(stderr, "logroller: failed to initialize file sink '%s': %s\n",
+                 filename.c_str(), rot_res.status().ToString().c_str());
+    return 1;
+  }
+
+  ulog::file::AsyncOptions async_opt{};
+  async_opt.fifo_size = static_cast<size_t>(fifo_size);
+  async_opt.max_flush_period = max_flush_period;
+  async_opt.error_handler = [](const ulog::Status &st) {
+    std::fprintf(stderr, "logroller: async sink error: %s\n", st.ToString().c_str());
+  };
+
+  auto async_res = ulog::file::SinkAsyncWrapper<zeroring::SpscRing<std::byte>>::Create(
+      async_opt, std::move(rot_res).value());
+  if (!async_res) {
+    std::fprintf(stderr, "logroller: failed to create async wrapper: %s\n",
+                 async_res.status().ToString().c_str());
+    return 1;
+  }
+  auto async_rotate = std::move(async_res).value();
 
   // Set O_NONBLOCK flag
   {
     const int flag = fcntl(STDIN_FILENO, F_GETFL);
     if (flag < 0) {
-      ULOG_ERROR("fcntl failed");
+      std::fprintf(stderr, "logroller: fcntl failed: %s\n", std::strerror(errno));
       return -1;
     }
     fcntl(STDIN_FILENO, F_SETFL, flag | O_NONBLOCK);
   }
 
-  const size_t reserve_size = std::min(4ULL * 1024, fifo_size / 8);
-  auto writer = async_rotate.CreateProducer();
+  const size_t reserve_size = std::max<size_t>(
+      1u, std::min<size_t>({size_t{4} * 1024u, static_cast<size_t>(fifo_size / 8u), static_cast<size_t>(file_size)}));
+  auto writer = async_rotate->CreateProducer();
 
   // Graceful shutdown: SIGINT/SIGTERM stop the read loop so the async sink drains and flushes on destruction.
   {
@@ -279,7 +329,7 @@ static int RunMain(const int argc, char *argv[]) {
     const int pr = poll(&fds, 1, -1);
     if (pr < 0) {
       if (errno == EINTR) continue;
-      ULOG_ERROR("poll failed: %s", strerror(errno));
+      std::fprintf(stderr, "logroller: poll failed: %s\n", std::strerror(errno));
       break;
     }
     if (pr == 0) continue;
@@ -293,7 +343,7 @@ static int RunMain(const int argc, char *argv[]) {
     if (real_size < 0) {
       res.cancel();
       if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
-      ULOG_ERROR("read failed: %s", strerror(errno));
+      std::fprintf(stderr, "logroller: read failed: %s\n", std::strerror(errno));
       break;
     }
 
@@ -312,7 +362,7 @@ int main(const int argc, char *argv[]) {
   try {
     return RunMain(argc, argv);
   } catch (const std::exception &e) {
-    fprintf(stderr, "logroller: %s\n", e.what());
+    std::fprintf(stderr, "logroller: %s\n", e.what());
     return 1;
   }
 }
