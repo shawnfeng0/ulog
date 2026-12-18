@@ -4,45 +4,57 @@
 
 #pragma once
 
-#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <utility>
 
-#include "ulog/error.h"
 #include "ulog/file/file_writer_base.h"
 #include "ulog/file/sink_base.h"
+#include "ulog/result.h"
 
 namespace ulog::file {
 
 class SinkLimitSizeFile final : public SinkBase {
  public:
   /**
-   * Outputs data to a file up to a fixed size limit (without rotation)
-   * @param writer File writer
-   * @param filename File name
-   * @param file_size File write data size limit
+   * Create and open a single size-capped file sink (without rotation).
    */
-  SinkLimitSizeFile(std::unique_ptr<FileWriterBase> &&writer, std::string filename, const std::size_t file_size)
-      : file_size_(file_size),
-        writer_(std::move(writer)),
-        filename_(std::move(filename)) {
-    if (const auto status = writer_->Open(filename_, true, file_size_); !status) {
-      ULOG_ERROR("Failed to open file: %s", status.ToString().c_str());
+  static Result<std::unique_ptr<SinkLimitSizeFile>> Create(std::unique_ptr<FileWriterBase> writer,
+                                                           std::string filename,
+                                                           const std::size_t file_size) {
+    if (!writer) {
+      return Status::InvalidArgument("Null file writer");
     }
+    if (filename.empty()) {
+      return Status::InvalidArgument("Empty filename");
+    }
+    if (file_size == 0u) {
+      return Status::InvalidArgument("file_size must be > 0");
+    }
+    if (const Status status = writer->Open(filename, true, file_size); !status) {
+      return status;
+    }
+    return std::unique_ptr<SinkLimitSizeFile>(
+        new SinkLimitSizeFile(std::move(writer), std::move(filename), file_size));
   }
 
-  Status SinkIt(const void *data, const size_t len, [[maybe_unused]] std::chrono::milliseconds timeout) override {
-    return SinkIt(data, len);
-  }
-
-  Status SinkIt(const void *data, const size_t len) override {
+  Status SinkIt(const void* data, const size_t len) override {
+    if (len == 0u) {
+      return Status::OK();
+    }
+    if (!data) {
+      return Status::InvalidArgument("Null data pointer");
+    }
     return writer_->Write(data, len);
   }
 
   [[nodiscard]] Status Flush() override { return writer_->Flush(); }
 
  private:
+  SinkLimitSizeFile(std::unique_ptr<FileWriterBase> writer, std::string filename, const std::size_t file_size)
+      : file_size_(file_size), writer_(std::move(writer)), filename_(std::move(filename)) {}
+
   const std::size_t file_size_;
   std::unique_ptr<FileWriterBase> writer_;
   std::string filename_;

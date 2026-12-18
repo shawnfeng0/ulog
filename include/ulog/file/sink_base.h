@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <chrono>
 #include <cstddef>
 
 #include "ulog/status.h"
@@ -12,7 +11,7 @@
 namespace ulog::file {
 
 class SinkBase {
-public:
+ public:
   SinkBase() = default;
   virtual ~SinkBase() = default;
 
@@ -21,19 +20,19 @@ public:
   SinkBase& operator=(const SinkBase&) = delete;
 
   /**
-   * Sink data to next sinker
+   * Sink data synchronously to the underlying destination.
    * @param data The data to write.
-   * @param len The length of the data.
-   * @return Status::OK() if success
-   * @return Status::Full() if the file is full
+   * @param len The length of the data in bytes.
+   * @return Status::OK() on success, Status::Full() when bounded capacity is reached,
+   *         or another error Status.
    */
   virtual Status SinkIt(const void* data, size_t len) = 0;
-  virtual Status SinkIt(const void* data, size_t len, std::chrono::milliseconds timeout) = 0;
 
   /**
-   * Flush the file.
-   * @return Status::OK() if success, or an error Status
+   * Flush buffered data to the underlying destination.
+   * @return Status::OK() on success, or an error Status.
    */
   virtual Status Flush() = 0;
 };
-}
+
+}  // namespace ulog::file
