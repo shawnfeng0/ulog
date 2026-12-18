@@ -1,6 +1,6 @@
-# Zeroring Tuning Guide for ulog (`SinkAsyncWrapper`)
+# Zeroring Tuning Guide for ulog (`SinkAsyncWrapper` & `DeferredBackend`)
 
-`ulog::file::SinkAsyncWrapper<Queue>` (`include/ulog/file/sink_async_wrapper.h`) connects [`zeroring`](https://github.com/ShawnFeng0/zeroring) (`v0.1.3`) lock-free bip-buffer queues to one or more downstream `SinkBase` targets drained by a single dedicated background flush thread.
+Both `ulog::file::SinkAsyncWrapper<Queue>` (`include/ulog/file/sink_async_wrapper.h`) and Stage 2 `ulog::DeferredBackend<Queue>` (`include/ulog/deferred_backend.h`) connect [`zeroring`](https://github.com/ShawnFeng0/zeroring) (`v0.1.3`) lock-free bip-buffer queues to downstream callbacks or `SinkBase` targets drained by a single dedicated background consumer thread.
 
 Link target: `ulog::async` (enabled by `ULOG_BUILD_ASYNC`). Local checkouts can be pointed at via `-DULOG_USE_SIBLING_ZERORING=ON` or `-DULOG_ZERORING_LOCAL_PATH=<path>`.
 
@@ -77,3 +77,16 @@ You can eliminate intermediate stack/heap formatting buffers by wiring `ulog::Te
   2. `error_handler` is notified with `Status::Full("All downstream sinks exhausted")`.
   3. All subsequent `SinkIt(...)` calls immediately return `Status::Full` without enqueuing stale bytes into the ring.
 - `Flush()` waits up to the drain deadline for all currently queued records to reach downstream sinks, calls `Flush()` on every active downstream sink, and returns any downstream flush failure to the caller while also dispatching it to `error_handler`.
+
+---
+
+## 5. Stage 2 `DeferredBackend` Tuning & Benchmarking
+
+`ulog::DeferredBackend<Queue>` (`include/ulog/deferred_backend.h`, target `ulog::async`) reuses the same `zeroring` queue family to move record formatting off the producer thread:
+
+- **Queue sizing & notification**: `DeferredOptions::ring_capacity`, `num_shards`, and `notify_watermark_bytes` map directly to the underlying `zeroring::Options`. `enable_shrink_on_commit` is automatically enabled when supported by the queue so non-trivial argument alignment slack does not waste ring bytes.
+- **Overflow control**:
+  - `OverflowPolicy::kDrop` (default): non-blocking `try_reserve()`; dropped records from ring saturation or oversized frames increment the lock-free `backend().dropped_count()` counter (`DeferredOptions::error_handler` handles background consumer, sink write/flush/exhaustion, and frame decode/format errors).
+  - `OverflowPolicy::kBlock`: waits up to `DeferredOptions::block_timeout` via `reserve_for()`, including retrying shard acquisition on `ShardedMpscRing` when all shards are temporarily occupied.
+- **Benchmarking (`ULOG_BUILD_BENCHMARKS=ON`)**: Build and run `./build/bench/ulog_bench --suite=deferred --iters=50000` (or `--suite=all`) to compare Stage 1 (`TextBackend` + `SinkAsyncWrapper`) vs. Stage 2 (`DeferredLogger<Queue>`) latency and throughput across single- and multi-threaded producers.
+

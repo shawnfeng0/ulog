@@ -12,17 +12,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 * Modern C++17 zero-string-preprocessing core (`ulog::ulog` target, `include/ulog/logger.h`, `{fmt}` / C++20 `std::format`, zero-copy `ReserveWriter`, atomic hot-switching) and optional thin C11 bridge (`ulog::c`, `include/ulog/ulog_c.h`)
+* Stage 2 deferred-formatting backend (`include/ulog/deferred_backend.h` under `ulog::async`): `DeferredBackend<Queue>`, `DeferredLogger<Queue>`, `DeferredOptions`, `OverflowPolicy` (`kDrop`/`kBlock`), and `CreateDeferredLogger(...)` offloading string/token/hex formatting and sinks onto the background `zeroring` consumer thread
+* Self-contained benchmark binary (`ULOG_BUILD_BENCHMARKS=ON`, `bench/ulog_bench`) measuring `frontend`, `async`, `file`, and Stage 1 vs Stage 2 `deferred` latency/throughput
 * Gzip (`FileWriterDeflate`) and linked-block LZ4 (`FileWriterLz4`) Pimpl file writers, low-memory zstd presets, and `logroller` `--fsync` / `--gzip-compress` / `--lz4-compress` / `--zstd-params` support
 * Orthogonal `FileWriterPosix` (`buffer_size`, `sync_on_flush`), value-type `Result<T>` factory constructors (`::Create(...)`), and explicit `ErrorHandler` reporting
 * Decoupled CMake targets (`ulog::ulog`, `ulog::c`, `ulog::async`, `ulog::file_zstd`, `ulog::file_deflate`, `ulog::file_lz4`) with `ulogConfig.cmake` / `ulogTargets.cmake` install & export support
-* Expanded GTest regression suites (`ulog_fmt`, compression round-trips/limits/faults, oversized rotation splits, exhaustion, rotation strategies, `SinkAsyncWrapper`, core C/C++ checks) and header self-containment checks
+* Expanded GTest/CTest regression suites (`ulog_fmt`, `deferred_backend_test.cc`, `ulog_custom_platform_test`, `ulog_no_exceptions_test` under `-fno-exceptions -fno-rtti`, `ulog_logroller_cli_test`, compression round-trips/limits/faults, oversized rotation splits, exhaustion, rotation strategies, `SinkAsyncWrapper`, core C/C++ checks) and header self-containment checks
+* Hardened GitHub Actions workflows: ASan/UBSan, TSan, Clang `-Werror`, C++20 `<format>`, `ULOG_LZ4_MEMORY_USAGE=12`, `-fno-exceptions -fno-rtti`, install-consumer verification, and release CTest + staged CLI verification
 
 ### Changed
 
 * Replaced built-in lock-free queues with external `zeroring` (`v0.1.3`) and attached `zeroring::RingNotifyBinding` blocking wait hooks plus `AsyncOptions` in `SinkAsyncWrapper`
 * Enforced strict C11 / C++17 standards (`CMAKE_C_EXTENSIONS OFF`, `CMAKE_CXX_EXTENSIONS OFF`) across library targets and self-contained headers
 * Aligned crash-boundary frame flushing across `FileWriterZstd`, `FileWriterDeflate`, and `FileWriterLz4`
-* Documented the logger configuration thread-safety contract and refreshed `README.md`, `doc/api_usage_overview.md`, `doc/zeroring_tuning_guide.md`, and `tools/logroller/README.md`
+* Documented the logger configuration thread-safety contract, `set_level()`/`get_level()` names, Stage 2 `DeferredBackend`, `ULOG_BUILD_BENCHMARKS`, and refreshed `README.md`, `doc/api_usage_overview.md`, `doc/zeroring_tuning_guide.md`, and `tools/logroller/README.md`
 
 ### Fixed
 

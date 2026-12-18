@@ -20,6 +20,7 @@
 #include <zeroring/sharded_mpsc_ring.h>
 #include <zeroring/spsc_ring.h>
 
+#include "ulog/deferred_backend.h"
 #include "ulog/error_handler.h"
 #include "ulog/file/file_writer_deflate.h"
 #include "ulog/file/file_writer_lz4.h"
@@ -452,9 +453,149 @@ void RunFileSuite(size_t iters) {
 }
 
 void RunDeferredSuite(size_t iters, size_t threads) {
-  (void)iters;
-  (void)threads;
-  std::printf("\n[Suite: deferred] Stage 2 DeferredBackend benchmark not yet populated.\n");
+  std::printf("\n[Suite: deferred] Stage 1 vs Stage 2 (iters=%zu, threads=%zu)\n", iters, threads);
+  const int kFmt = ulog::kFormatTime | ulog::kFormatLevel | ulog::kFormatFileLine | ulog::kFormatFunction;
+
+  // Stage 1 baseline: TextBackend -> SinkAsyncWrapper<MpscRing> (1T & MT)
+  for (const size_t nthreads : {size_t{1}, threads}) {
+    std::atomic<uint64_t> bytes{0};
+    ulog::file::AsyncOptions aopt;
+    aopt.fifo_size = 2u * 1024u * 1024u;
+    aopt.max_flush_period = std::chrono::milliseconds(100);
+    aopt.notify_watermark_bytes = 4096u;
+    aopt.error_handler = ulog::IgnoreErrorHandler;
+    auto wrap = ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>>::Create(
+                    aopt, std::make_unique<NullCountingSink>(bytes))
+                    .value();
+
+    ulog::Logger logger;
+    logger.set_format(kFmt);
+    logger.set_output_callback(
+        [](void* ud, const void* d, size_t len) -> int {
+          auto* w = static_cast<decltype(wrap.get())>(ud);
+          return w->SinkIt(d, len, std::chrono::seconds(5)).ok() ? static_cast<int>(len) : 0;
+        },
+        wrap.get());
+
+    const size_t per_t = std::max<size_t>(1, iters / nthreads);
+    std::vector<std::vector<uint64_t>> ts_samples(nthreads);
+    std::vector<std::thread> workers;
+    workers.reserve(nthreads);
+    const auto t0 = SteadyClock::now();
+    for (size_t t = 0; t < nthreads; ++t) {
+      ts_samples[t].reserve(per_t);
+      workers.emplace_back([&, t] {
+        for (size_t i = 0; i < per_t; ++i) {
+          const auto s0 = SteadyClock::now();
+          logger.info("order={} px={:.2f} tag={} seq={}", 1001, 42.75, "BTCUSDT", i);
+          const auto s1 = SteadyClock::now();
+          ts_samples[t].push_back(NsBetween(s0, s1));
+        }
+      });
+    }
+    for (auto& w : workers) w.join();
+    const auto t1 = SteadyClock::now();
+    (void)wrap->Flush();
+
+    std::vector<uint64_t> all;
+    all.reserve(per_t * nthreads);
+    for (const auto& s : ts_samples) all.insert(all.end(), s.begin(), s.end());
+    const std::string label = "Stage1 TextBackend+AsyncMpsc (" + std::to_string(nthreads) + "T)";
+    PrintLatencyRow(label.c_str(), per_t * nthreads, bytes.load(),
+                    std::chrono::duration<double>(t1 - t0).count(), all);
+  }
+
+  auto bench_deferred = [&](const char* label, auto logger_res, size_t nthreads,
+                            std::atomic<uint64_t>& bytes) {
+    if (!logger_res.ok()) {
+      std::printf("  %-44s FAILED: %s\n", label, logger_res.status().ToString().c_str());
+      return;
+    }
+    auto logger = std::move(logger_res).value();
+    logger->set_format(kFmt);
+
+    const size_t per_t = std::max<size_t>(1, iters / nthreads);
+    std::vector<std::vector<uint64_t>> ts_samples(nthreads);
+    std::vector<std::thread> workers;
+    workers.reserve(nthreads);
+
+    const auto t0 = SteadyClock::now();
+    for (size_t t = 0; t < nthreads; ++t) {
+      ts_samples[t].reserve(per_t);
+      workers.emplace_back([&, t] {
+        for (size_t i = 0; i < per_t; ++i) {
+          const auto s0 = SteadyClock::now();
+          logger->info("order={} px={:.2f} tag={} seq={}", 1001, 42.75, "BTCUSDT", i);
+          const auto s1 = SteadyClock::now();
+          ts_samples[t].push_back(NsBetween(s0, s1));
+        }
+      });
+    }
+    for (auto& w : workers) w.join();
+    const auto t1 = SteadyClock::now();
+    logger->flush();
+
+    std::vector<uint64_t> all;
+    all.reserve(per_t * nthreads);
+    for (const auto& s : ts_samples) all.insert(all.end(), s.begin(), s.end());
+    PrintLatencyRow(label, per_t * nthreads, bytes.load(),
+                    std::chrono::duration<double>(t1 - t0).count(), all);
+    if (logger->backend().dropped_count() > 0u) {
+      std::printf("    (note: dropped=%llu)\n", static_cast<unsigned long long>(logger->backend().dropped_count()));
+    }
+  };
+
+  // Stage 2: DeferredLogger<SpscRing> (1T)
+  {
+    std::atomic<uint64_t> bytes{0};
+    ulog::DeferredOptions opt;
+    opt.ring_capacity = 2u * 1024u * 1024u;
+    opt.notify_watermark_bytes = 4096u;
+    opt.max_flush_period = std::chrono::milliseconds(100);
+    opt.overflow_policy = ulog::OverflowPolicy::kBlock;
+    opt.block_timeout = std::chrono::seconds(5);
+    opt.error_handler = ulog::IgnoreErrorHandler;
+    bench_deferred("Stage2 DeferredLogger<SpscRing> (1T)",
+                   ulog::CreateDeferredLogger<zeroring::SpscRing<std::byte>>(
+                       opt, std::make_unique<NullCountingSink>(bytes)),
+                   1u, bytes);
+  }
+
+  // Stage 2: DeferredLogger<MpscRing> (1T & MT)
+  for (const size_t nthreads : {size_t{1}, threads}) {
+    std::atomic<uint64_t> bytes{0};
+    ulog::DeferredOptions opt;
+    opt.ring_capacity = 2u * 1024u * 1024u;
+    opt.notify_watermark_bytes = 4096u;
+    opt.max_flush_period = std::chrono::milliseconds(100);
+    opt.overflow_policy = ulog::OverflowPolicy::kBlock;
+    opt.block_timeout = std::chrono::seconds(5);
+    opt.error_handler = ulog::IgnoreErrorHandler;
+    const std::string label = "Stage2 DeferredLogger<MpscRing> (" + std::to_string(nthreads) + "T)";
+    bench_deferred(label.c_str(),
+                   ulog::CreateDeferredLogger<zeroring::MpscRing<std::byte>>(
+                       opt, std::make_unique<NullCountingSink>(bytes)),
+                   nthreads, bytes);
+  }
+
+  // Stage 2: DeferredLogger<ShardedMpscRing> (MT)
+  {
+    const size_t nthreads = std::min<size_t>(threads, 16u);
+    std::atomic<uint64_t> bytes{0};
+    ulog::DeferredOptions opt;
+    opt.ring_capacity = 256u * 1024u;
+    opt.num_shards = std::max<size_t>(nthreads, 4u);
+    opt.notify_watermark_bytes = 4096u;
+    opt.max_flush_period = std::chrono::milliseconds(100);
+    opt.overflow_policy = ulog::OverflowPolicy::kBlock;
+    opt.block_timeout = std::chrono::seconds(5);
+    opt.error_handler = ulog::IgnoreErrorHandler;
+    const std::string label = "Stage2 DeferredLogger<ShardedMpsc> (" + std::to_string(nthreads) + "T)";
+    bench_deferred(label.c_str(),
+                   ulog::CreateDeferredLogger<zeroring::ShardedMpscRing<std::byte>>(
+                       opt, std::make_unique<NullCountingSink>(bytes)),
+                   nthreads, bytes);
+  }
 }
 
 }  // namespace

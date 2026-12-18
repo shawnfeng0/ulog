@@ -19,6 +19,7 @@ jobs:
           - { name: GNU,  CC: gcc,   CXX: g++ }
           - { name: LLVM, CC: clang, CXX: clang++ }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
@@ -34,22 +35,27 @@ jobs:
         run: brew install fmt zstd lz4
 
       - name: Configure CMake
-        run: >
-          cmake -B ${{github.workspace}}/build
-          -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
-          -DULOG_BUILD_TESTS=ON
-          -DULOG_BUILD_EXAMPLES=ON
-          -DULOG_BUILD_BENCHMARKS=ON
-          -DULOG_BUILD_TOOLS=ON
-          -DCMAKE_C_COMPILER=${{matrix.compiler.CC}}
-          -DCMAKE_CXX_COMPILER=${{matrix.compiler.CXX}}
+        run: |
+          EXTRA_ARGS=""
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            EXTRA_ARGS="-DCMAKE_PREFIX_PATH=$(brew --prefix)"
+          fi
+          cmake -B ${{github.workspace}}/build \
+            -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+            -DULOG_BUILD_TESTS=ON \
+            -DULOG_BUILD_EXAMPLES=ON \
+            -DULOG_BUILD_BENCHMARKS=ON \
+            -DULOG_BUILD_TOOLS=ON \
+            -DCMAKE_C_COMPILER=${{matrix.compiler.CC}} \
+            -DCMAKE_CXX_COMPILER=${{matrix.compiler.CXX}} \
+            $EXTRA_ARGS
 
       - name: Build
         run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} -j
 
       - name: Test
         working-directory: ${{github.workspace}}/build
-        run: timeout 180 ctest -C ${{env.BUILD_TYPE}} --output-on-failure --extra-verbose
+        run: ctest -C ${{env.BUILD_TYPE}} --output-on-failure --extra-verbose --timeout 180
 
   asan-ubsan:
     name: linux.gcc.asan-ubsan

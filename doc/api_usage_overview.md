@@ -6,6 +6,7 @@
 | --- | --- |
 | `ulog/ulog.h` | Public entry point: includes `ulog/logger.h` in C++, `ulog/ulog_c.h` in C |
 | `ulog/logger.h` | C++17 `BasicLogger<Backend>`, `TextBackend`, `ReserveWriter`, free helpers (`ulog::info`, `ulog::tokens`, `ulog::hex_dump`, `ulog::time_code`) |
+| `ulog/deferred_backend.h` | Stage 2 `DeferredBackend<Queue>`, `DeferredLogger<Queue>`, `DeferredOptions`, `OverflowPolicy`, `CreateDeferredLogger` (target `ulog::async`) |
 | `ulog/ulog_c.h` | Optional `extern "C"` bridge (`ULOG_GLOBAL`, `logger_create`, `logger_log`, `LOGGER_*` macros) |
 | `ulog/platform.h` | Time, PID/TID, and `localtime_safe()` hooks (`ULOG_CUSTOM_PLATFORM` overrideable) |
 | `ulog/status.h` | Value-type error/state class (`Status::OK`, `IOError`, `Full`, `InvalidArgument`, `Corruption`, ...) |
@@ -170,3 +171,34 @@ auto res = ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>>::Create(
 - Exposes both `SinkIt(data, len)` (inherit override, non-blocking fail with `Status::Full` on ring saturation) and `SinkIt(data, len, timeout)` (waits for queue space up to `timeout` using `zeroring::RingNotifyBinding`).
 - `CreateProducer()` returns a queue producer handle (`zeroring::MpscRing::Producer`, `zeroring::SpscRing::Producer`, etc.) for zero-copy `reserve()`/`commit()`/`cancel()` workflows.
 - If every attached downstream sink reports `Status::Full`, each full sink is flushed and removed; once none remain, `IsExhausted()` returns `true` and future `SinkIt(...)` calls immediately return `Status::Full("All downstream sinks exhausted")`.
+
+---
+
+## 8. Stage 2 Deferred Formatting (`DeferredBackend<Queue>`, `ulog::async`)
+
+`include/ulog/deferred_backend.h` defines `ulog::DeferredBackend<Queue>`, the alias `ulog::DeferredLogger<Queue> = ulog::BasicLogger<ulog::DeferredBackend<Queue>>`, `ulog::OverflowPolicy` (`kDrop` / `kBlock`), `ulog::DeferredOptions`, and factory overloads `ulog::CreateDeferredLogger<Queue>(...)`.
+
+Unlike Stage 1 (`TextBackend` + `SinkAsyncWrapper`), `log(...)` (`trace`/`debug`/`info`/`warn`/`error`/`fatal`/`raw`) copies format string bytes, `RecordMeta` (timestamp/level/flags), `SourceLocation`, and deep-copied arguments into a reserved `zeroring` slot on the producer thread so the single dedicated consumer thread executes `{fmt}`/`std::format`, `localtime_r`, and ANSI formatting identically to `TextBackend`, while `hex_dump`/`tokens`/`raw_bytes` enqueue pre-formatted or raw bytes via `emit_raw` off the sink I/O path.
+
+```cpp
+#include <zeroring/mpsc_ring.h>
+#include "ulog/deferred_backend.h"
+
+ulog::DeferredOptions opt;
+opt.ring_capacity = 256 * 1024;
+opt.max_flush_period = std::chrono::milliseconds(100);
+opt.overflow_policy = ulog::OverflowPolicy::kBlock;
+opt.block_timeout = std::chrono::milliseconds(50);
+opt.error_handler = ulog::IgnoreErrorHandler;
+
+auto log_res = ulog::CreateDeferredLogger<zeroring::MpscRing<std::byte>>(
+    opt, std::move(rotating_sink));
+auto& log = *log_res.value();
+log.info("sensor={} temp={:.2f}", sensor_name, celsius);
+log.flush();
+```
+
+- Compiles cleanly under `-fno-exceptions -fno-rtti`, `zeroring::SpscRing`, `zeroring::MpscRing`, `zeroring::ShardedMpscRing`, and `zeroring::MpmcRing`.
+- `level::fatal` automatically drains via `flush()` before returning so crash-adjacent logs reach downstream callbacks/sinks.
+- Drops caused by ring saturation or oversized frames increment `backend().dropped_count()` (lock-free atomic counter), while background sink write/flush/exhaustion and deferred-frame decode/format errors are reported via `opt.error_handler`.
+

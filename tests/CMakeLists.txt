@@ -9,7 +9,7 @@ target_link_libraries(ulog_test_cpp PRIVATE ulog::ulog)
 ulog_set_warnings(ulog_test_cpp)
 add_test(test_cpp_compile ulog_test_cpp)
 
-add_executable(ulog_unit_test file_test.cc compress_writer_test.cc sink_async_wrapper_test.cc ulog_fmt_test.cc regression_test.cc)
+add_executable(ulog_unit_test file_test.cc compress_writer_test.cc sink_async_wrapper_test.cc ulog_fmt_test.cc regression_test.cc deferred_backend_test.cc)
 target_link_libraries(ulog_unit_test PRIVATE GTest::gtest_main ulog::async ulog::ulog ulog::c ulog::file_zstd ulog::file_deflate ulog::file_lz4 ulog::zstd ZLIB::ZLIB lz4::lz4)
 ulog_set_warnings(ulog_unit_test)
 add_test(ulog_unit_test ulog_unit_test)

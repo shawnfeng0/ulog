@@ -22,6 +22,7 @@
 #  pragma GCC diagnostic ignored "-Wunused-parameter"
 #endif
 #include <zeroring/mpsc_ring.h>
+#include "ulog/deferred_backend.h"
 #include "ulog/file/sink_async_wrapper.h"
 #if defined(__clang__)
 #  pragma clang diagnostic pop
@@ -116,6 +117,33 @@ int main() {
     return 8;
   }
   async_sink.reset();
+
+  // 4. Stage 2 DeferredBackend under -fno-exceptions -fno-rtti
+  {
+    std::string def_out;
+    ulog::DeferredOptions def_opt;
+    def_opt.ring_capacity = 16u * 1024u;
+    def_opt.max_flush_period = std::chrono::milliseconds(20);
+    def_opt.error_handler = ulog::IgnoreErrorHandler;
+    def_opt.user_data = &def_out;
+    def_opt.output_cb = [](void* ud, const void* d, size_t len) -> int {
+      static_cast<std::string*>(ud)->append(static_cast<const char*>(d), len);
+      return static_cast<int>(len);
+    };
+    auto def_res = ulog::CreateDeferredLogger<zeroring::MpscRing<std::byte>>(def_opt);
+    if (!def_res.ok()) {
+      RemoveDirTree(dir);
+      return 9;
+    }
+    auto def_log = std::move(def_res).value();
+    def_log->set_format(ulog::kFormatLevel);
+    def_log->info("noexc deferred {}", 456);
+    def_log->flush();
+    if (def_out != "I noexc deferred 456\n") {
+      RemoveDirTree(dir);
+      return 10;
+    }
+  }
 
   RemoveDirTree(dir);
   return 0;

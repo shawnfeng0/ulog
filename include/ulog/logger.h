@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -424,6 +425,55 @@ inline void format_header(BoundedBuffer& buf, const CallSite& site, const Record
 
   if (has(kFormatLevel | kFormatFileLine | kFormatFunction)) {
     buf.push_back(' ');
+  }
+}
+
+template <typename... Args>
+inline void append_vformatted(std::string& out, std::string_view fmt_sv, Args&... args) {
+#if ULOG_FMT_USE_STD_
+  std::vformat_to(std::back_inserter(out), fmt_sv, std::make_format_args(args...));
+#else
+  fmt::vformat_to(std::back_inserter(out), fmt::string_view(fmt_sv.data(), fmt_sv.size()),
+                  fmt::make_format_args(args...));
+#endif
+}
+
+template <typename... Args>
+inline void append_formatted_record(std::string& out, const CallSite& site, const RecordMeta& meta, Args&... args) {
+  const int li     = static_cast<int>(meta.lvl);
+  const bool valid = li >= 0 && li < static_cast<int>(level::off);
+  const bool col   = valid && !meta.raw &&
+                     ((meta.format_flags & static_cast<uint32_t>(kFormatColor)) != 0u);
+
+  if (!meta.raw) {
+    char hdr_stack[256];
+    BoundedBuffer hdr_buf{hdr_stack, sizeof(hdr_stack), 0};
+    format_header(hdr_buf, site, meta);
+    if (col) {
+      hdr_buf.append(kLevelTable[li].color);
+    }
+    if (hdr_buf.total <= sizeof(hdr_stack)) {
+      out.append(hdr_stack, hdr_buf.total);
+    } else {
+      const size_t base = out.size();
+      out.resize(base + hdr_buf.total);
+      BoundedBuffer big_buf{&out[base], hdr_buf.total, 0};
+      format_header(big_buf, site, meta);
+      if (col) {
+        big_buf.append(kLevelTable[li].color);
+      }
+    }
+  }
+
+  append_vformatted(out, site.fmt, args...);
+
+  if (!meta.raw) {
+    if (col) {
+      out.append(kColorReset);
+    }
+    if (meta.newline) {
+      out.push_back('\n');
+    }
   }
 }
 

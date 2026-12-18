@@ -72,6 +72,24 @@ auto async_res = ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>>::Cr
 
 See [examples/unix/ulog_example_rotate_file.cc](examples/unix/ulog_example_rotate_file.cc) for a complete runnable setup.
 
+### Stage 2 Deferred Logger (`ulog::async`)
+
+```cpp
+#include <zeroring/mpsc_ring.h>
+#include "ulog/deferred_backend.h"
+
+ulog::DeferredOptions def_opt;
+def_opt.ring_capacity = 256 * 1024;
+def_opt.max_flush_period = std::chrono::milliseconds(100);
+def_opt.overflow_policy = ulog::OverflowPolicy::kBlock;
+
+auto log_res = ulog::CreateDeferredLogger<zeroring::MpscRing<std::byte>>(
+    def_opt, std::move(rot_res).value());
+auto& log = *log_res.value();
+log.info("deferred item={} value={:.2f}", 42, 3.14);
+log.flush();
+```
+
 ### Optional C11 Bridge (`ulog::c`)
 
 ```c
@@ -105,6 +123,14 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
+Run benchmarks:
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DULOG_BUILD_BENCHMARKS=ON
+cmake --build build -j --target ulog_bench
+./build/bench/ulog_bench --iters=50000
+```
+
 ### CMake Targets
 
 | Target | Alias | Purpose |
@@ -112,7 +138,7 @@ ctest --test-dir build --output-on-failure
 | `ulog` | `ulog::ulog` | Header-only C++17 logging core (`std::format` in C++20+ or `{fmt}`), file sinks, `FileWriterPosix`, `Status`/`Result`/`ErrorHandler` |
 | `ulog_fmt` | `ulog::fmt` | Compatibility interface alias forwarding to `ulog::ulog` |
 | `ulog_c` | `ulog::c` | Optional thin `extern "C"` bridge (`ULOG_BUILD_C_BRIDGE=ON`) |
-| `ulog_async` | `ulog::async` | Header-only async sink wrapper backed by `zeroring::zeroring` + `Threads::Threads` |
+| `ulog_async` | `ulog::async` | Header-only async sink wrapper (`SinkAsyncWrapper`) and Stage 2 deferred logger (`DeferredBackend`) backed by `zeroring::zeroring` + `Threads::Threads` |
 | `ulog_file_zstd` | `ulog::file_zstd` | `FileWriterZstd` Pimpl target (`ULOG_WITH_ZSTD`) |
 | `ulog_file_deflate` | `ulog::file_deflate` | `FileWriterDeflate` Pimpl gzip target (`ULOG_WITH_ZLIB`) |
 | `ulog_file_lz4` | `ulog::file_lz4` | `FileWriterLz4` Pimpl LZ4 frame target (`ULOG_WITH_LZ4`) |
@@ -125,6 +151,7 @@ ctest --test-dir build --output-on-failure
 | `ULOG_BUILD_ASYNC` | `ULOG_TOP_LEVEL` | Build `ulog::async` target (requires `zeroring`) |
 | `ULOG_BUILD_TOOLS` | `ULOG_TOP_LEVEL` | Build CLI tools (`logroller`) |
 | `ULOG_BUILD_TESTS` | `OFF` | Build unit and regression tests |
+| `ULOG_BUILD_BENCHMARKS` | `OFF` | Build self-contained benchmark binary (`bench/ulog_bench`) |
 | `ULOG_BUILD_EXAMPLES` | `OFF` | Build example binaries |
 | `ULOG_WITH_ZSTD` | `ULOG_TOP_LEVEL` | Build `ulog::file_zstd` |
 | `ULOG_WITH_ZLIB` | `ULOG_TOP_LEVEL` | Build `ulog::file_deflate` |

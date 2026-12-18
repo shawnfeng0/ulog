@@ -258,6 +258,7 @@ if (ULOG_INSTALL)
         endif ()
         if (NOT ULOG_EXPORT_ASYNC)
             list(APPEND _ulog_hdr_excludes PATTERN "sink_async_wrapper.h" EXCLUDE)
+            list(APPEND _ulog_hdr_excludes PATTERN "deferred_backend.h" EXCLUDE)
         endif ()
         install(DIRECTORY include/ulog
                 DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
