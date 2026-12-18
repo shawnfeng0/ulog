@@ -1,239 +1,172 @@
-# How to use ulog to print logs(API usage overview)
+# ulog API Usage Overview
 
-Please refer to the examples in the [tests](../tests) or [examples](../examples) folder, there are examples of asynchronous
-log output written in C++ and asynchronous output to files in the [examples](../examples) directory.
+## 1. Headers & Layering
 
-Detailed declarations are described in `include/ulog/ulog_c.h` (C API), `include/ulog/ulog_fmt.h` (C++ `{fmt}` / `std::format` API), and `include/ulog/ulog.h` (unified entry point).
+| Header | Role |
+| --- | --- |
+| `ulog/ulog.h` | Public entry point: includes `ulog/logger.h` in C++, `ulog/ulog_c.h` in C |
+| `ulog/logger.h` | C++17 `BasicLogger<Backend>`, `TextBackend`, `ReserveWriter`, free helpers (`ulog::info`, `ulog::tokens`, `ulog::hex_dump`, `ulog::time_code`) |
+| `ulog/ulog_c.h` | Optional `extern "C"` bridge (`ULOG_GLOBAL`, `logger_create`, `logger_log`, `LOGGER_*` macros) |
+| `ulog/platform.h` | Time, PID/TID, and `localtime_safe()` hooks (`ULOG_CUSTOM_PLATFORM` overrideable) |
+| `ulog/status.h` | Value-type error/state class (`Status::OK`, `IOError`, `Full`, `InvalidArgument`, `Corruption`, ...) |
+| `ulog/result.h` | Move-aware `Result<T>` holding either `T` or non-OK `Status` |
+| `ulog/error_handler.h` | `ErrorHandler` callback (`std::function<void(const Status&)>`), `DefaultErrorHandler`, `IgnoreErrorHandler`, `ReportError` |
+| `ulog/file/file_writer_*.h` | `FileWriterPosix` (+ `FileWriterBufferedIo`/`FileWriterUnbufferedIo` aliases) and Pimpl compressors (`FileWriterZstd`, `FileWriterDeflate`, `FileWriterLz4`) |
+| `ulog/file/sink_*.h` | `SinkBase`, `SinkLimitSizeFile`, `SinkRotatingFile`, and `SinkAsyncWrapper<Queue>` |
 
-## 1 Initialization
+---
 
-Unix platform has default configuration, you can use it directly without configuration
+## 2. C++17 Core (`ulog::ulog`)
 
-### 1.1 Initialize the logger and set the string output callback function
+### Free Logging Functions & `Logger`
 
-The simplest configuration is just to configure the output callback.
+The global instance is accessed via `ulog::get_default_logger()`, and free functions forward directly to it:
 
-user_data: Set by the user, each output will be passed to output_callback, output can be more flexible.
+- `ulog::trace(...)`, `ulog::debug(...)`, `ulog::info(...)`, `ulog::warn(...)`, `ulog::error(...)`, `ulog::fatal(...)`
+  - Uses `{fmt}` or C++20 `std::format` format-string compile-time checks (`ULOG_FMT_USE_STD`).
+  - Automatically captures source location (`__builtin_FILE()`, `__builtin_LINE()`, `__builtin_FUNCTION()`).
+  - Performs **zero string formatting** when disabled by level or output state (`is_enabled(lvl)` checks atomics first).
+- `ulog::raw(level, fmt_str, args...)` and `ulog::raw_bytes(level, data, len)` / `ulog::raw_bytes(level, sv)` emit unprefixed text or binary payloads.
+- Structured debugging helpers:
+  - `ulog::token("name", value)`
+  - `ulog::tokens(ulog::nv("a", a), ulog::nv("b", b), ...)`
+  - `ulog::hex_dump(data, len, width = 16, label = "data")` / `ulog::hex_dump_raw(...)`
+  - `ulog::time_code("label", [&] { ... })`
 
-```C
-// Create a logger instance, the ULOG_GLOBAL is an existing global instance. If the system uses only one logger instance, there is no need to create it again.
-struct ulog_s *logger_create(void);
-void logger_destroy(struct ulog_s **logger_ptr);
+### Output Callbacks & Zero-Copy `ReserveWriter`
 
-// Set user data, each output will be passed to output_callback/flush_callback, making the output more flexible.
-void logger_set_user_data(struct ulog_s *logger, void *user_data);
+Every formatted record or raw payload goes to either:
 
-// Set the callback function for log output, the log is output through this function
-typedef int (*ulog_output_callback)(void *user_data, const char *ptr);
-void logger_set_output_callback(struct ulog_s *logger, ulog_output_callback output_callback);
+1. **Binary-safe callback**:
+   ```cpp
+   using OutputCallback = int (*)(void* user_data, const void* data, size_t len);
+   using FlushCallback  = void (*)(void* user_data);
 
-// Set the callback function of log flush, which is executed after a FATAL log
-typedef void (*ulog_flush_callback)(void *user_data);
-void logger_set_flush_callback(struct ulog_s *logger, ulog_flush_callback flush_callback);
+   log.set_output_callback(my_write_cb, my_user_data);
+   log.set_flush_callback(my_flush_cb);
+   ```
+   Returning `> 0` indicates success; returning `<= 0` aborts multi-line `hex_dump_raw()` output (`"hex dump is break!\n"`).
 
-// sample:
-static int put_str(void *user_data, const char *str) {
-  user_data = user_data; // unused
-  return printf("%s", str);
-}
-int main(int argc, char *argv[]) {
-  struct ulog_s *local_logger = logger_create();
+2. **Zero-copy `ReserveWriter`**:
+   ```cpp
+   ulog::ReserveWriter rw{};
+   rw.reserve = [](void* ud, size_t req, ulog::ReserveSlot* slot) -> bool { ... };
+   rw.commit  = [](void* ud, ulog::ReserveSlot* slot, size_t len) { ... };
+   rw.abort   = [](void* ud, ulog::ReserveSlot* slot) { ... };
+   rw.initial_reserve_hint = 256;
 
-  logger_set_output_callback(local_logger, put_str);
-  logger_set_output_callback(ULOG_GLOBAL, put_str);
+   log.set_reserve_writer(rw, my_user_data);
+   ```
+   `TextBackend` reserves `initial_reserve_hint`, formats directly into `slot.data`, commits if `needed <= slot.capacity`, or aborts and re-reserves exact `needed` bytes with zero truncation.
 
-  logger_set_flush_callback(ULOG_GLOBAL, NULL);
-  logger_set_flush_callback(local_logger, NULL);
+---
 
-  // ...
+## 3. Thread-Safety Contract
 
-  logger_destroy(&local_logger);
-}
+1. **Hot-path atomic controls (thread-safe across concurrent loggers)**:
+   - `set_output_level()`, `output_level()`, `enable_output()`, `is_output_enabled()`, `set_format()`, `format()`, `enable_format()`, `disable_format()`, `check_format()`, `is_enabled()`, and log sequence numbering (`log_num_`) use lock-free `std::atomic` operations.
+2. **Backend wiring & callbacks (configure during initialization)**:
+   - `set_user_data()`, `set_output_callback()`, `set_reserve_writer()`, and `set_flush_callback()` are **not** mutex-protected against concurrent logging. Install callbacks before spawning worker threads, and ensure your callback/writer itself is thread-safe if multiple threads log concurrently.
+3. **Platform hooks (`ULOG_CUSTOM_PLATFORM`)**:
+   - POSIX builds use `clock_gettime`, `getpid()`, kernel TID (`syscall(SYS_gettid)` / `pthread_mach_thread_np`), and `localtime_r`. Defining `ULOG_CUSTOM_PLATFORM` delegates to five `extern "C"` hooks declared in `include/ulog/platform.h`.
+
+---
+
+## 4. Optional C11 Bridge (`ulog::c`)
+
+Include `ulog/ulog.h` in `.c` files (or `ulog/ulog_c.h` in `.cc` files) and link `ulog::c`:
+
+- Global logger handle: `ULOG_GLOBAL` (`ulog_default_logger()`, shared with `ulog::get_default_logger()`).
+- Dynamic loggers: `logger_create()`, `logger_destroy(&logger)`.
+- Callbacks: `typedef int (*ulog_output_callback)(void* user_data, const void* data, size_t len);` and `logger_set_output_callback(logger, cb)`.
+- Format flags: `ULOG_F_COLOR`, `ULOG_F_NUMBER`, `ULOG_F_TIME`, `ULOG_F_PROCESS_ID`, `ULOG_F_LEVEL`, `ULOG_F_FILE_LINE`, `ULOG_F_FUNCTION`.
+- Macros: `LOGGER_TRACE`, `LOGGER_DEBUG`, `LOGGER_INFO`, `LOGGER_WARN`, `LOGGER_ERROR`, `LOGGER_FATAL`, `LOGGER_RAW`, `LOGGER_HEX_DUMP` (and `LOGGER_LOCAL_*` variants).
+
+---
+
+## 5. `Status`, `Result<T>`, and `ErrorHandler`
+
+- `ulog::Result<T>` (`include/ulog/result.h`) wraps factory results without exceptions: check `.ok()` / `static_cast<bool>(res)`, read error via `.status()`, or move value via `std::move(res).value()`.
+- `ulog::ErrorHandler` (`include/ulog/error_handler.h`) handles asynchronous errors where no caller stack exists:
+  - `nullptr` falls back to `DefaultErrorHandler` (logs to `stderr`).
+  - `ulog::IgnoreErrorHandler` silences asynchronous diagnostics explicitly.
+  - Any callable `void(const Status&)` receives background write/flush/removal errors from `SinkAsyncWrapper`.
+
+---
+
+## 6. File Writers & Compression
+
+### `FileWriterPosix` (Orthogonal Buffering + Sync)
+
+`FileWriterPosix` (`include/ulog/file/file_writer_posix.h`) replaces separate buffered/unbuffered implementations with two orthogonal options:
+
+```cpp
+struct FileWriterPosixOptions {
+  size_t buffer_size = 16 * 1024;  // 0 = unbuffered POSIX ::write()
+  bool sync_on_flush = false;      // true = call ::fsync(fd) on Flush()
+};
 ```
 
-## 2 Print log
+Helpers: `FileWriterPosixOptions::Buffered(buf_size, sync_on_flush)` and `FileWriterPosixOptions::Unbuffered(sync_on_flush)`.  
+`FileWriterBufferedIo` and `FileWriterUnbufferedIo` remain as thin forwarding wrappers for compatibility.
 
-The `LOGGER_XXX(fmt, ...)` just uses `ULOG_GLOBAL` for `LOGGER_LOCAL_XXXX`
-example: `#define LOGGER_TRACE(fmt, ...) LOGGER_LOCAL_TRACE(ULOG_GLOBAL, fmt, ##__VA_ARGS__)`
+### Pimpl Streaming Compressors
 
-### 2.1 Normal log
+All three compressors wrap an underlying `std::unique_ptr<FileWriterBase>` (typically `FileWriterPosix`):
 
-Same format as **printf**.
+- `FileWriterZstd` (`ulog::file_zstd`, presets `Min`, `Low`, `Balanced`, `High`): `ZSTD_btlazy2` small-window compression with frame boundary recovery (`max_frame_in`).
+- `FileWriterDeflate` (`ulog::file_deflate`, presets `Tiny`, `Min`, `Low`, `Balanced`, `High`): gzip member stream (`zcat` compatible).
+- `FileWriterLz4` (`ulog::file_lz4`, presets `Tiny`, `Low`, `Balanced`, `High`): linked-block `.lz4` frame (`lz4 -d` / `lz4cat` compatible); lowest RAM option (`~11KB+` with `-DULOG_LZ4_MEMORY_USAGE=12`).
 
-```C
-double pi = 3.14159265;
-LOGGER_TRACE("PI = %.3f", pi); // Use a separate logger: LOGGER_LOCAL_TRACE(local_logger, "PI = %.3f", pi);
-LOGGER_DEBUG("PI = %.3f", pi);
-LOGGER_INFO("PI = %.3f", pi);
-LOGGER_WARN("PI = %.3f", pi);
-LOGGER_ERROR("PI = %.3f", pi);
-LOGGER_FATAL("PI = %.3f", pi);
-LOGGER_RAW("PI = %.3f\r\n", pi);
+---
 
-/* Output: ---------------------------------------------------------------
-[2020-02-05 18:48:55.111] 14890-14890 T (ulog_test.c:47 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 D (ulog_test.c:48 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 I (ulog_test.c:49 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 W (ulog_test.c:50 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 E (ulog_test.c:51 main) PI = 3.142
-[2020-02-05 18:48:55.111] 14890-14890 F (ulog_test.c:52 main) PI = 3.142
-*/
+## 7. File Sinks
+
+`SinkBase` (`include/ulog/file/sink_base.h`) defines two pure virtual methods:
+```cpp
+virtual Status SinkIt(const void* data, size_t len) = 0;
+virtual Status Flush() = 0;
 ```
 
-### 2.2 Print variable (Requires C++ 11 or GNU extension)
+### `SinkLimitSizeFile`
 
-Output various tokens, the function will automatically recognize the type of token and print.
-
-```C
-/*
-  @param token Can be bool, float, double, [unsigned / signed] char / short / int / long / long long and pointers of the above type
- */
-#define LOGGER_LOCAL_TOKEN(logger, token) ...
-#define LOGGER_TOKEN(token) LOGGER_LOCAL_TOKEN(ULOG_GLOBAL, token)
+```cpp
+auto res = ulog::file::SinkLimitSizeFile::Create(
+    std::make_unique<ulog::file::FileWriterPosix>(), "/tmp/out.log", 1024 * 1024);
 ```
+Rejects `writer == nullptr`, empty `filename`, or `file_size == 0` via `Result`. Writes up to `file_size` and returns `Status::Full` once capacity is reached.
 
-Output multiple tokens to one line, each parameter can be a different type
+### `SinkRotatingFile`
 
-```C
-/**
- * @param token Same definition as LOGGER_TOKEN parameter, but can output up to 16
- * tokens at the same time
- */
-#define LOGGER_LOCAL_MULTI_TOKEN(logger, ...) ...
-#define LOGGER_MULTI_TOKEN(...) LOGGER_LOCAL_MULTI_TOKEN(ULOG_GLOBAL, __VA_ARGS__)
+```cpp
+ulog::file::RotatingOptions opt;
+opt.filename = "/var/log/service.log";
+opt.file_size = 1024 * 1024;
+opt.max_files = 8;
+opt.rotate_on_open = false;
+opt.rotation_strategy = ulog::file::kRename;  // or ulog::file::kIncrement
+opt.cb_file_head = nullptr;
+opt.allow_split_oversized = true;             // splits oversized records across rotated files
+
+auto res = ulog::file::SinkRotatingFile::Create(std::move(writer), std::move(opt));
 ```
+- Rejects `cb_file_head` outputs whose byte size `>= file_size` at `Create()` time.
+- When `allow_split_oversized == true` (default), records larger than `file_size` are split across fresh rotated files (including compressed writers via adaptive size halving); when `false`, `SinkIt` returns a non-`Full` error without poisoning subsequent smaller records.
 
-Example:
+### `SinkAsyncWrapper<Queue>`
 
-```C
-double pi = 3.14;
-LOGGER_TOKEN(pi);
-LOGGER_TOKEN(pi * 50.f / 180.f);
-LOGGER_TOKEN(&pi);  // print address of pi
+```cpp
+ulog::file::AsyncOptions opt;
+opt.fifo_size = 64 * 1024;
+opt.max_flush_period = std::chrono::seconds(1);
+opt.notify_watermark_bytes = 0;
+opt.enable_shrink_on_commit = false;
+opt.num_shards = 0;                  // forwarded to zeroring::ShardedMpscRing when supported
+opt.error_handler = my_handler;      // defaults to stderr when nullptr
 
-time_t now = 1577232000; // 2019-12-25 00:00:00
-struct tm lt;
-localtime_r(&now, &lt);
-LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-
-/* Output: ---------------------------------------------------------
-(double) pi => 3.140000
-(double) pi * 50.f / 180.f => 0.872222
-(void *) &pi => 7fff2f5568d8
-lt.tm_year + 1900 => 2019, lt.tm_mon + 1 => 12, lt.tm_mday => 25
-*/
+auto res = ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>>::Create(
+    opt, std::move(sink1), std::move(sink2));
 ```
-
-### 2.3 Hex dump
-
-Display contents in hexadecimal and ascii. Same format as "hexdump -C filename"
-
-```C
-/*
- * @param data The starting address of the data to be displayed
- * @param length Display length starting from "data"
- * @param width How many bytes of data are displayed in each line
- */
-#define LOGGER_LOCAL_HEX_DUMP(logger, data, length, width) ...
-#define LOGGER_HEX_DUMP(data, length, width) LOGGER_LOCAL_HEX_DUMP(ULOG_GLOBAL, data, length, width)
-```
-
-Example:
-
-```C
-const char *str = "Ulog hex dump";
-LOGGER_HEX_DUMP(str, strlen(str), 8);
-
-/* Output: ---------------------------------------
-hex_dump(data:str, length:13, width:8) =>
-00401000  55 6c 6f 67  20 68 65 78  |Ulog hex|
-00401008  20 64 75 6d  70           | dump|
-0040100d
-*/
-```
-
-### 2.4 Statistics code running time
-
-```C
-/*
- * Statistics code running time
- * @param Code snippet
- */
-#define LOGGER_LOCAL_TIME_CODE(logger, ...) ...
-#define LOGGER_TIME_CODE(...) LOGGER_LOCAL_TIME_CODE(ULOG_GLOBAL, __VA_ARGS__)
-```
-
-Example:
-
-```C
-LOGGER_TIME_CODE(
-
-uint32_t n = 1000 * 1000;
-while (n--);
-
-);
-
-/* Output: -----------------------------------------------
-time { uint32_t n = 1000 * 1000; while (n--); } => 1315us
-*/
-```
-
-## 3 Output customization
-
-```C
-// Enable log output, which is enabled by default
-void logger_enable_output(struct ulog_s *logger, bool enable);
-```
-
-```C
-#define ULOG_F_COLOR (1u << 0)       // Enable color output (default=on)
-#define ULOG_F_NUMBER (1u << 1)      // Enable line number output (default=off)
-#define ULOG_F_TIME (1u << 2)        // Enable time output (default=on)
-#define ULOG_F_PROCESS_ID (1u << 3)  // Enable process id output (default=on)
-#define ULOG_F_LEVEL (1u << 4)       // Enable log level output (default=on)
-#define ULOG_F_FILE_LINE (1u << 5)   // Enable file line output (default=on)
-#define ULOG_F_FUNCTION (1u << 6)    // Enable function name output (default=on)
-
-/**
-* Enable log format, can use (ULOG_F_XXX | ULOG_F_XXX) combination
-*/
-void logger_format_enable(struct ulog_s *logger, int32_t format);
-
-/**
-* Disable log format, can use (ULOG_F_XXX | ULOG_F_XXX) combination
-*/
-void logger_format_disable(struct ulog_s *logger, int32_t format);
-
-/**
-* Check if the given log format bit(s) are enabled
-*/
-bool logger_check_format(struct ulog_s *logger, int32_t format);
-```
-
-```C
-// Set the log level. Logs below this level will not be output
-// The default level is the lowest level, so logs of all levels are output.
-
-// Different levels:
-// ULOG_LEVEL_TRACE
-// ULOG_LEVEL_DEBUG
-// ULOG_LEVEL_INFO
-// ULOG_LEVEL_WARN
-// ULOG_LEVEL_ERROR
-// ULOG_LEVEL_FATAL
-void logger_set_output_level(struct ulog_s *logger, enum ulog_level_e level);
-```
-
-## 4 C++ API & File Sinks
-
-* **C++ `{fmt}` / `std::format` frontend** (`include/ulog/ulog_fmt.h`, CMake target `ulog::fmt`): provides free functions `ulog::trace` / `debug` / `info` / `warn` / `error` / `fatal` / `raw` and customizable `ulog::Logger` instances with C++20 `std::format` or `{fmt}` formatting.
-* **File writers** (`include/ulog/file/`): `FileWriterBufferedIo` (`std::ofstream`), `FileWriterUnbufferedIo` (POSIX `write`/`fsync`), and optional streaming compression backends `FileWriterZstd`, `FileWriterDeflate` (gzip), and `FileWriterLz4`.
-* **File sinks & async wrapper** (`include/ulog/file/`, CMake target `ulog::async`): `SinkLimitSizeFile` (single size-capped file), `SinkRotatingFile` (`kRename` or `kIncrement` rotation), and `SinkAsyncWrapper<Queue>` (multi-producer or SPSC non-blocking/timed async queue backed by `zeroring` with blocking notify hooks).
-
-## Thread safety
-
-Logging calls may be made concurrently from multiple threads. Logger configuration
-(`logger_set_user_data`, `logger_set_output_callback`, `logger_set_flush_callback`,
-`logger_set_output_level`, `logger_format_enable/disable`, `logger_destroy`) is not synchronized:
-configure the logger once at startup, before other threads start logging. Changing it while
-other threads are logging is a data race.
+- Exposes both `SinkIt(data, len)` (inherit override, non-blocking fail with `Status::Full` on ring saturation) and `SinkIt(data, len, timeout)` (waits for queue space up to `timeout` using `zeroring::RingNotifyBinding`).
+- `CreateProducer()` returns a queue producer handle (`zeroring::MpscRing::Producer`, `zeroring::SpscRing::Producer`, etc.) for zero-copy `reserve()`/`commit()`/`cancel()` workflows.
+- If every attached downstream sink reports `Status::Full`, each full sink is flushed and removed; once none remain, `IsExhausted()` returns `true` and future `SinkIt(...)` calls immediately return `Status::Full("All downstream sinks exhausted")`.

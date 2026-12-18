@@ -1,163 +1,142 @@
 # ulog
 
-![Tests](https://github.com/ShawnFeng0/ulog/actions/workflows/tests.yml/badge.svg)
+[![build](https://github.com/ShawnFeng0/ulog/workflows/CI/badge.svg)](https://github.com/ShawnFeng0/ulog/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A library written in C/C ++ for printing logs of lightweight embedded devices.
-
-## Platforms and Dependent
-
-* Current version only supports unix-like platforms.
-* The C core builds as strict C11. `LOGGER_TOKEN` / `LOGGER_MULTI_TOKEN` need C++11 or a GNU-style compiler (GCC/Clang); the other macros are portable.
-* The file sinks, compression writers and `logroller` are C++17 and use [zeroring](https://github.com/shawnfeng0/zeroring) for the async queue.
+`ulog` is a modern C++17 logging library with an optional C11 bridge, zero-string-preprocessing dispatch, zero-copy async queue integration backed by [`zeroring`](https://github.com/ShawnFeng0/zeroring), orthogonal POSIX file writers, crash-resilient streaming compression, and a standalone [`logroller`](tools/logroller/README.md) CLI utility.
 
 ## Features
 
-* Different log levels (`TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`, `RAW`)
-* Log color identification
-* Print token (any basic type is automatically recognized and printed)
-* Hex dump (print the hexadecimal content in the specified address)
-* Statistics code running time
-* C++17 `{fmt}` / `std::format` frontend (`ulog::fmt` / `ulog/ulog_fmt.h`)
-* File sinks and async `zeroring` wrapper (`ulog::async`) with optional `zstd` / `gzip` / `LZ4` compression
+- **Zero-string-preprocessing C++17 core (`ulog::ulog`)**: Header-only `include/ulog/logger.h` (`include/ulog/ulog.h`) checks levels first, captures scalar `CallSite` and `RecordMeta` metadata, and formats with C++20 `std::format` when available or `{fmt}` (>= 9.0 system or fetched v11.1.4).
+- **Binary-safe callbacks & zero-copy `ReserveWriter`**: Emits `(void* user_data, const void* data, size_t len)` directly, or writes formatted records straight into reserved queue slots via `ReserveWriter` with two-pass overflow handling.
+- **Lock-free configuration hot-switching**: `set_output_level()`, `enable_output()`, `set_format()`, `enable_format()`, and `disable_format()` use `std::atomic` fields and can be updated safely while other threads log.
+- **Optional thin C11 bridge (`ulog::c`)**: `src/ulog_c.cc` + `include/ulog/ulog_c.h` provide `logger_log`, `LOGGER_INFO`, `LOGGER_RAW`, `LOGGER_HEX_DUMP`, and `logger_create()` / `ULOG_GLOBAL`, forwarding into the C++ core.
+- **Orthogonal file writers & crash-safe compression**:
+  - `FileWriterPosix` (`FileWriterPosixOptions{buffer_size, sync_on_flush}`) plus compatibility wrappers `FileWriterBufferedIo` and `FileWriterUnbufferedIo`.
+  - Pimpl-isolated compression writers (`ulog::file_zstd`, `ulog::file_deflate`, `ulog::file_lz4`) keep third-party headers private and flush bounded frames for partial recovery on sudden termination.
+- **Result-based file sinks & explicit `ErrorHandler`**:
+  - `SinkLimitSizeFile::Create(...)` and `SinkRotatingFile::Create(...)` return `ulog::Result<std::unique_ptr<...>>`.
+  - `SinkRotatingFile` supports `kRename` (`log.1.txt`) and `kIncrement` (`log-1.txt` + `.latest`), file headers via `cb_file_head`, and `allow_split_oversized` (`true` by default) to split records exceeding `file_size`.
+  - `SinkAsyncWrapper<Queue>::Create(AsyncOptions, ...)` binds [`zeroring`](https://github.com/ShawnFeng0/zeroring) queues (`SpscRing`, `MpscRing`, `ShardedMpscRing`, `MpmcRing`) with watermark batch wakeups, bounded `Flush()` / shutdown drain, explicit `ErrorHandler`, and `IsExhausted()` / `Status::Full` propagation when all downstream sinks exhaust.
+- **`logroller` CLI tool**: Reads `stdin` into rotating logs with optional `--fsync`, `--zstd-compress`, `--gzip-compress`, and `--lz4-compress`.
 
-## Quick Demo
+## Quick Start
 
-### Code
+### C++17 Core
 
-```C++
+```cpp
+#include <cstdio>
 #include "ulog/ulog.h"
 
-#include <stdio.h>
-#include <string.h>
-#include <time.h>
-
-static int put_str(void *user_data, const char *str) {
-  user_data = user_data; // unused
-#if defined(WIN32) || defined(__unix__) || defined(__APPLE__)
-  return printf("%s", str);
-#else
-  return 0;  // Need to implement a function to put string
-#endif
-}
-
 int main() {
-  // Initial logger
-  logger_set_user_data(ULOG_GLOBAL, NULL);
-  logger_set_output_callback(ULOG_GLOBAL, put_str);
+  auto& log = ulog::get_default_logger();
+  log.set_output_callback([](void* /*ud*/, const void* data, size_t len) -> int {
+    return static_cast<int>(std::fwrite(data, 1, len, stdout));
+  });
 
-  double pi = 3.14159265;
-  // Different log levels
-  LOGGER_TRACE("PI = %.3f", pi);
-  LOGGER_DEBUG("PI = %.3f", pi);
-  LOGGER_INFO("PI = %.3f", pi);
-  LOGGER_WARN("PI = %.3f", pi);
-  LOGGER_ERROR("PI = %.3f", pi);
-  LOGGER_FATAL("PI = %.3f", pi);
-  LOGGER_RAW("PI = %.3f\r\n", pi);
+  ulog::info("Hello ulog {} + {}", "C++17", 2026);
+  ulog::tokens(ulog::nv("pid", 42), ulog::nv("status", "ready"));
 
-  // Output debugging expression
-  LOGGER_TOKEN(pi);
-  LOGGER_TOKEN(50 * pi / 180);
-  LOGGER_TOKEN(&pi);  // print address of pi
-
-  char *text = (char *)"Ulog is a micro log library.";
-  LOGGER_TOKEN((char *)text);
-
-  // Hex dump
-  LOGGER_HEX_DUMP(text, strlen(text), 16);
-
-  // Output multiple tokens to one line
-  time_t now = 1577259816;
-  struct tm lt;
-  localtime_r(&now, &lt);
-
-  LOGGER_MULTI_TOKEN(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-  LOGGER_MULTI_TOKEN(lt.tm_wday, lt.tm_hour, lt.tm_min, lt.tm_sec);
-
-  // Output execution time of some statements
-  LOGGER_TIME_CODE(
-
-      uint32_t n = 1000 * 1000; while (n--);
-
-  );
-
+  const unsigned char payload[] = {0x48, 0x65, 0x6c, 0x6c, 0x6f};
+  ulog::hex_dump(payload, sizeof(payload), 16, "payload");
   return 0;
 }
-
 ```
 
-### Output
+### Rotating Async File Sink (`ulog::ulog` + `ulog::async`)
 
-![example](doc/figures/example.png)
+```cpp
+#include <zeroring/mpsc_ring.h>
+#include "ulog/file/file_writer_posix.h"
+#include "ulog/file/sink_async_wrapper.h"
+#include "ulog/file/sink_rotating_file.h"
+#include "ulog/ulog.h"
 
-## Build and integration into the project
+ulog::file::RotatingOptions rot_opt;
+rot_opt.filename = "/var/log/app.log";
+rot_opt.file_size = 1024 * 1024;
+rot_opt.max_files = 8;
+
+auto rot_res = ulog::file::SinkRotatingFile::Create(
+    std::make_unique<ulog::file::FileWriterPosix>(
+        ulog::file::FileWriterPosixOptions::Buffered(16 * 1024, /*sync_on_flush=*/false)),
+    std::move(rot_opt));
+
+ulog::file::AsyncOptions async_opt;
+async_opt.fifo_size = 64 * 1024;
+async_opt.max_flush_period = std::chrono::seconds(1);
+
+auto async_res = ulog::file::SinkAsyncWrapper<zeroring::MpscRing<std::byte>>::Create(
+    async_opt, std::move(rot_res).value());
+```
+
+See [examples/unix/ulog_example_rotate_file.cc](examples/unix/ulog_example_rotate_file.cc) for a complete runnable setup.
+
+### Optional C11 Bridge (`ulog::c`)
+
+```c
+#include <stdio.h>
+#include "ulog/ulog.h" /* In C translation units, includes ulog/ulog_c.h */
+
+static int stdout_cb(void* user_data, const void* data, size_t len) {
+  (void)user_data;
+  return (int)fwrite(data, 1, len, stdout);
+}
+
+int main(void) {
+  logger_set_output_callback(ULOG_GLOBAL, stdout_cb);
+  LOGGER_INFO("Hello from C11: %d", 123);
+  return 0;
+}
+```
+
+## Build & Integration
 
 ```bash
-git submodule add https://github.com/ShawnFeng0/ulog.git
-```
-
-1. As a submodule or [Download](https://github.com/ShawnFeng0/ulog/archive/master.zip) the entire project.
-
-If you use CMake (recommended):
-
-2. Configure the following in the `CMakeLists.txt` of the main project:
-
-```cmake
-add_subdirectory(ulog)
-target_link_libraries(${PROJECT_NAME} PUBLIC ulog::ulog) # Pure C11 core
-# Optional C++17 targets (when enabled via -DULOG_BUILD_FMT=ON / -DULOG_BUILD_ASYNC=ON):
-# target_link_libraries(${PROJECT_NAME} PUBLIC ulog::fmt ulog::async)
-```
-
-Available CMake options (when consumed via `add_subdirectory`, `ULOG_BUILD_FMT`, `ULOG_BUILD_ASYNC`, `ULOG_BUILD_TOOLS`, and `ULOG_INSTALL` default to `OFF`; top-level builds default them to `ON`):
-
-* `ULOG_BUILD_FMT`: build the C++17 `{fmt}` / `std::format` header-only target (`ulog::fmt`)
-* `ULOG_BUILD_ASYNC`: build the C++17 async sink wrapper target (`ulog::async`, backed by `zeroring`)
-* `ULOG_BUILD_TOOLS`: build the `logroller` CLI tool
-* `ULOG_BUILD_TESTS` / `ULOG_BUILD_EXAMPLES`: build unit tests / example programs (both default `OFF`)
-* `ULOG_INSTALL`: generate CMake install & package export rules
-* `ULOG_LZ4_MEMORY_USAGE`: override LZ4 stream memory exponent (`10..14`, e.g. `12` builds liblz4 from source for smaller memory footprints)
-
-or without CMake (pure C core only):
-
-2. Add **ulog/include** to the include path of your project
-3. Add **ulog/src/ulog.c** to the project's source file list
-
-## Install (Optional, Only in Unix)
-
-If you want to install this library system-wide, configure and install via CMake:
-
-```bash
-cmake -S . -B build
+cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-sudo cmake --install build
 ```
 
-Then consume it from another CMake project:
-
-```cmake
-find_package(ulog CONFIG REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE ulog::ulog)
-# If installed with async / fmt targets enabled: ulog::async, ulog::fmt
-```
-
-## Document
-
-* [How to use ulog to print logs(API usage overview)](doc/api_usage_overview.md)
-* [Using zeroring in ulog: performance tuning & parameter trade-offs](doc/zeroring_tuning_guide.md)
-
-## Extension tools
-
-### logroller
-
-[logroller](tools/logroller) is a command-line tool for circularly writing the output of other programs to some files via a pipe ("|").
-
-It is built on ulog's file sinks (`SinkRotatingFile`) and an asynchronous queue from [zeroring](https://github.com/shawnfeng0/zeroring) (`SinkAsyncWrapper`), with optional zstd / gzip / lz4 compression.
-
-Usage:
+Run tests:
 
 ```bash
-your_program | logroller --file-path /tmp/example/log.txt --file-size=100000 --max-files=3
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DULOG_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
-See [logroller/README.md](tools/logroller/README.md) for all options.
+### CMake Targets
+
+| Target | Alias | Purpose |
+| --- | --- | --- |
+| `ulog` | `ulog::ulog` | Header-only C++17 logging core (`std::format` in C++20+ or `{fmt}`), file sinks, `FileWriterPosix`, `Status`/`Result`/`ErrorHandler` |
+| `ulog_fmt` | `ulog::fmt` | Compatibility interface alias forwarding to `ulog::ulog` |
+| `ulog_c` | `ulog::c` | Optional thin `extern "C"` bridge (`ULOG_BUILD_C_BRIDGE=ON`) |
+| `ulog_async` | `ulog::async` | Header-only async sink wrapper backed by `zeroring::zeroring` + `Threads::Threads` |
+| `ulog_file_zstd` | `ulog::file_zstd` | `FileWriterZstd` Pimpl target (`ULOG_WITH_ZSTD`) |
+| `ulog_file_deflate` | `ulog::file_deflate` | `FileWriterDeflate` Pimpl gzip target (`ULOG_WITH_ZLIB`) |
+| `ulog_file_lz4` | `ulog::file_lz4` | `FileWriterLz4` Pimpl LZ4 frame target (`ULOG_WITH_LZ4`) |
+
+### CMake Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `ULOG_BUILD_C_BRIDGE` | `ON` | Build `ulog::c` thin C bridge |
+| `ULOG_BUILD_ASYNC` | `ULOG_TOP_LEVEL` | Build `ulog::async` target (requires `zeroring`) |
+| `ULOG_BUILD_TOOLS` | `ULOG_TOP_LEVEL` | Build CLI tools (`logroller`) |
+| `ULOG_BUILD_TESTS` | `OFF` | Build unit and regression tests |
+| `ULOG_BUILD_EXAMPLES` | `OFF` | Build example binaries |
+| `ULOG_WITH_ZSTD` | `ULOG_TOP_LEVEL` | Build `ulog::file_zstd` |
+| `ULOG_WITH_ZLIB` | `ULOG_TOP_LEVEL` | Build `ulog::file_deflate` |
+| `ULOG_WITH_LZ4` | `ULOG_TOP_LEVEL` | Build `ulog::file_lz4` |
+| `ULOG_INSTALL` | `ULOG_TOP_LEVEL` | Generate CMake install/export rules (`find_package(ulog)`) |
+| `ULOG_FMT_PREFER_STD_FORMAT` | `ON` | Prefer `<format>` when compiling as C++20 or newer |
+| `ULOG_USE_SIBLING_ZERORING` | `OFF` | Use sibling `../zeroring` source checkout when present |
+| `ULOG_ZERORING_LOCAL_PATH` | `""` | Explicit path to a local `zeroring` checkout |
+| `ULOG_LZ4_MEMORY_USAGE` | `14` | LZ4 memory log2 exponent (`10..20`); values != `14` compile bundled LZ4 source |
+
+## Documentation
+
+- [API Usage Overview](doc/api_usage_overview.md)
+- [Zeroring Tuning Guide](doc/zeroring_tuning_guide.md)
+- [logroller CLI Manual](tools/logroller/README.md)

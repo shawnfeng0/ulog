@@ -11,14 +11,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-* C++17 `{fmt}` / `std::format` logging frontend (`ulog::fmt` target, `include/ulog/ulog_fmt.h`)
-* Gzip (`FileWriterDeflate`) and linked-block LZ4 (`FileWriterLz4`) file writers, low-memory zstd presets, and `logroller` `--gzip-compress` / `--lz4-compress` / `--zstd-params` support
-* Decoupled CMake targets (`ulog::ulog` pure C11 core, `ulog::fmt`, `ulog::async`) with `ulogConfig.cmake` / `ulogTargets.cmake` install & export support
-* Expanded GTest regression suites (`ulog_fmt`, compression round-trips/limits/faults, rotation strategies, `SinkAsyncWrapper`, core C macros) and header self-containment checks
+* Modern C++17 zero-string-preprocessing core (`ulog::ulog` target, `include/ulog/logger.h`, `{fmt}` / C++20 `std::format`, zero-copy `ReserveWriter`, atomic hot-switching) and optional thin C11 bridge (`ulog::c`, `include/ulog/ulog_c.h`)
+* Gzip (`FileWriterDeflate`) and linked-block LZ4 (`FileWriterLz4`) Pimpl file writers, low-memory zstd presets, and `logroller` `--fsync` / `--gzip-compress` / `--lz4-compress` / `--zstd-params` support
+* Orthogonal `FileWriterPosix` (`buffer_size`, `sync_on_flush`), value-type `Result<T>` factory constructors (`::Create(...)`), and explicit `ErrorHandler` reporting
+* Decoupled CMake targets (`ulog::ulog`, `ulog::c`, `ulog::async`, `ulog::file_zstd`, `ulog::file_deflate`, `ulog::file_lz4`) with `ulogConfig.cmake` / `ulogTargets.cmake` install & export support
+* Expanded GTest regression suites (`ulog_fmt`, compression round-trips/limits/faults, oversized rotation splits, exhaustion, rotation strategies, `SinkAsyncWrapper`, core C/C++ checks) and header self-containment checks
 
 ### Changed
 
-* Replaced built-in lock-free queues with external `zeroring` (`v0.1.3`) and attached `zeroring::RingNotifyBinding` blocking wait hooks in `SinkAsyncWrapper`
+* Replaced built-in lock-free queues with external `zeroring` (`v0.1.3`) and attached `zeroring::RingNotifyBinding` blocking wait hooks plus `AsyncOptions` in `SinkAsyncWrapper`
 * Enforced strict C11 / C++17 standards (`CMAKE_C_EXTENSIONS OFF`, `CMAKE_CXX_EXTENSIONS OFF`) across library targets and self-contained headers
 * Aligned crash-boundary frame flushing across `FileWriterZstd`, `FileWriterDeflate`, and `FileWriterLz4`
 * Documented the logger configuration thread-safety contract and refreshed `README.md`, `doc/api_usage_overview.md`, `doc/zeroring_tuning_guide.md`, and `tools/logroller/README.md`
@@ -26,11 +27,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 * `Status::operator=` dangling pointer use-after-free when assigning `OK` / `Full` / `Empty`
-* `SinkAsyncWrapper` `Flush()` lost-wakeup race and status propagation, `ShardedMpscRing` compilation, graceful shutdown drain, and flushing full sinks before removal
-* C/C++ core thread safety & bounds: `localtime_r`, uncached `getpid()`, `level` upper-bound check, `logger_vsnprintf` negative return handling, `ULOG_F_*` parentheses, and macro hygiene
-* `FileWriterUnbufferedIo` `EINTR` / short-write handling and `Close()` fd reset; `FileWriterBufferedIo` append `TellP()` with `std::ios::ate`
-* `SinkRotatingFile` oversized record handling and rotation error checks; adaptive frame limit & faulted/unopened guards in compression writers; atomic `.latest` and gap cleanup in rotation strategies
-* `logroller` graceful `SIGINT`/`SIGTERM` shutdown, `EINTR`/`EAGAIN`/`poll` error handling, strict CLI option validation, and `LOGGER_HEX_DUMP` out-of-bounds reads in examples/tests
+* `SinkAsyncWrapper` `Flush()` lost-wakeup race, `ShardedMpscRing` compilation & `num_shards`, graceful shutdown drain, SPSC persistent `Producer` reuse, exhaustion handling (`IsExhausted()` / `Status::Full`), and flushing full sinks before removal
+* C/C++ core thread safety & bounds: `localtime_r`, uncached `getpid()`, `level` upper-bound check, `ULOG_F_*` flags, and macro hygiene
+* `FileWriterPosix` `EINTR` / short-write handling, `O_CLOEXEC`, `::fsync(fd)` flush option, and append `TellP()` initialization via `fstat`
+* `SinkRotatingFile` default oversized record splitting (including compressed writers via adaptive halving), header size validation (`< file_size`), and atomic `.latest` + gap cleanup in rotation strategies
+* `logroller` graceful `SIGINT`/`SIGTERM` shutdown, `EINTR`/`EAGAIN`/`poll` error handling, clamped stdin chunks, and strict CLI option validation
 
 ## [0.6.2] - 2025-04-15
 
