@@ -35,8 +35,7 @@ class SinkLimitSizeFile final : public SinkBase {
     if (const Status status = writer->Open(filename, true, file_size); !status) {
       return status;
     }
-    return std::unique_ptr<SinkLimitSizeFile>(
-        new SinkLimitSizeFile(std::move(writer), std::move(filename), file_size));
+    return std::unique_ptr<SinkLimitSizeFile>(new SinkLimitSizeFile(std::move(writer)));
   }
 
   Status SinkIt(const void* data, const size_t len) override {
@@ -52,12 +51,9 @@ class SinkLimitSizeFile final : public SinkBase {
   [[nodiscard]] Status Flush() override { return writer_->Flush(); }
 
  private:
-  SinkLimitSizeFile(std::unique_ptr<FileWriterBase> writer, std::string filename, const std::size_t file_size)
-      : file_size_(file_size), writer_(std::move(writer)), filename_(std::move(filename)) {}
+  explicit SinkLimitSizeFile(std::unique_ptr<FileWriterBase> writer) : writer_(std::move(writer)) {}
 
-  const std::size_t file_size_;
   std::unique_ptr<FileWriterBase> writer_;
-  std::string filename_;
 };
 
 }  // namespace ulog::file

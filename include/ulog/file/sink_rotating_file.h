@@ -80,7 +80,8 @@ class SinkRotatingFile final : public SinkBase {
       return status;
     }
 
-    if (opt.cb_file_head && writer->TellP() == 0u) {
+    const bool had_existing_data = writer->TellP() > 0u;
+    if (opt.cb_file_head && !had_existing_data) {
       if (const Status hst = WriteHeaderIfAny(*writer, opt.file_size, opt.cb_file_head); !hst) {
         (void)writer->Close();
         return hst;
@@ -88,7 +89,7 @@ class SinkRotatingFile final : public SinkBase {
     }
 
     return std::unique_ptr<SinkRotatingFile>(
-        new SinkRotatingFile(std::move(writer), std::move(rotator), std::move(opt)));
+        new SinkRotatingFile(std::move(writer), std::move(rotator), std::move(opt), had_existing_data));
   }
 
   Status SinkIt(const void* data, const size_t len) override {
@@ -101,16 +102,24 @@ class SinkRotatingFile final : public SinkBase {
 
     Status status = writer_->Write(data, len);
     if (!status.IsFull()) {
+      if (status.ok()) {
+        current_file_has_data_ = true;
+      }
       return status;
     }
 
-    if (const Status rot = RotateAndOpenFreshFile(); !rot) {
-      return rot;
-    }
+    if (current_file_has_data_) {
+      if (const Status rot = RotateAndOpenFreshFile(); !rot) {
+        return rot;
+      }
 
-    status = writer_->Write(data, len);
-    if (!status.IsFull()) {
-      return status;
+      status = writer_->Write(data, len);
+      if (!status.IsFull()) {
+        if (status.ok()) {
+          current_file_has_data_ = true;
+        }
+        return status;
+      }
     }
 
     if (!allow_split_oversized_) {
@@ -156,6 +165,7 @@ class SinkRotatingFile final : public SinkBase {
       p += chunk;
       remaining -= chunk;
       fresh_file_tried_empty = false;
+      current_file_has_data_ = true;
     }
     return Status::OK();
   }
@@ -165,12 +175,12 @@ class SinkRotatingFile final : public SinkBase {
  private:
   SinkRotatingFile(std::unique_ptr<FileWriterBase> writer,
                    std::unique_ptr<RotationStrategyBase> rotator,
-                   RotatingOptions opt)
+                   RotatingOptions opt,
+                   const bool current_file_has_data)
       : file_size_(opt.file_size),
-        max_files_(opt.max_files),
         allow_split_oversized_(opt.allow_split_oversized),
+        current_file_has_data_(current_file_has_data),
         writer_(std::move(writer)),
-        filename_(std::move(opt.filename)),
         rotator_(std::move(rotator)),
         cb_file_head_(std::move(opt.cb_file_head)) {}
 
@@ -212,15 +222,18 @@ class SinkRotatingFile final : public SinkBase {
     if (const Status open_status = writer_->Open(rotator_->LatestFilename(), true, file_size_); !open_status) {
       return open_status;
     }
-    return WriteHeaderIfAny(*writer_, file_size_, cb_file_head_);
+    if (const Status hst = WriteHeaderIfAny(*writer_, file_size_, cb_file_head_); !hst) {
+      return hst;
+    }
+    current_file_has_data_ = false;
+    return Status::OK();
   }
 
   const std::size_t file_size_;
-  const std::size_t max_files_;
   const bool allow_split_oversized_;
+  bool current_file_has_data_;
   std::unique_ptr<FileWriterBase> writer_;
 
-  std::string filename_;
   std::unique_ptr<RotationStrategyBase> rotator_;
   std::function<std::vector<char>()> cb_file_head_;
 };

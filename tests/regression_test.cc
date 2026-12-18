@@ -125,7 +125,8 @@ bool DecodeZstdClean(const std::string& in, std::string* out) {
 }
 
 TEST(RotatingFileRegression, OversizedRecordIsNotReportedAsFull) {
-  const std::string path = TempDir() + "/r.log";
+  const std::string dir = TempDir();
+  const std::string path = dir + "/r.log";
   ulog::file::RotatingOptions opt;
   opt.filename = path;
   opt.file_size = 16;
@@ -141,6 +142,7 @@ TEST(RotatingFileRegression, OversizedRecordIsNotReportedAsFull) {
   const auto st = sink->SinkIt(big.data(), big.size());
   ASSERT_FALSE(st.ok());
   ASSERT_FALSE(st.IsFull());
+  ASSERT_FALSE(ulog::file::path_exists(dir + "/r.1.log"));
   // The sink stays usable for normal records.
   ASSERT_TRUE(sink->SinkIt("hello", 5).ok());
 }
@@ -237,6 +239,7 @@ TEST(RotatingFileRegression, OversizedSplitWorksWithCompressedWriter) {
     if (!ulog::file::path_exists(file)) break;
     ++file_count;
     const std::string raw = ReadAll(file);
+    ASSERT_GT(raw.size(), 0u);
     ASSERT_LE(raw.size(), 512u);
     std::string decoded;
     ASSERT_TRUE(DecodeZstdClean(raw, &decoded));
